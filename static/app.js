@@ -1307,6 +1307,7 @@ const loadSettings = run(async () => {
   const it = Object.fromEntries(info.items);
   $('#domInfo').innerHTML = 'Подключено к <b>' + esc(it['Домен']) + '</b> · контроллеры: ' + esc(it['Контроллеры']) + '<br>Настройки из: ' + esc(it['Источник настроек домена']);
   $('#domSwitch').disabled = !(window.ME && window.ME.da);
+  $('#domReset').disabled = !(window.ME && window.ME.da);
   $('#domNote').classList.toggle('err', !(window.ME && window.ME.da));
   $('#setInfo').innerHTML = info.items.map(([k, v]) => '<tr><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('');
   if (!$('#gpoIp').value) $('#gpoIp').value = info.public_host || '';
@@ -1456,6 +1457,11 @@ async function showSetup(mode) {
 }
 
 $('#domSwitch').onclick = () => showSetup('switch');
+$('#domReset').onclick = async () => {
+  if (!await confirmBox('Сбросить привязку', 'Вы уверены? Сайт отключится от домена, все пользователи выйдут. Дальше откроется мастер подключения.')) return;
+  try { await sfetch('/api/setup/reset', {}); } catch (e) { toast(e.message, true); return; }
+  CSRF = ''; window.ME = null; showSetup('first');
+};
 
 /* ---------- старт ---------- */
 let EXTRAS = [];

@@ -85,8 +85,13 @@ def load_config():
     src = '.env'
     try:
         with open(CONFIG_FILE, encoding='utf-8') as f:
-            c.update(json.load(f))
-        src = 'веб-мастер (data/config.json)'
+            data = json.load(f)
+        if data.get('reset'):  # привязка сброшена — домен из .env игнорируется до прохождения мастера
+            c.update(servers=[], domain='', base_dn='', port='')
+            src = ''
+        else:
+            c.update(data)
+            src = 'веб-мастер (data/config.json)'
     except (OSError, ValueError):
         pass
     apply_config(c, src)
@@ -710,6 +715,26 @@ def setup_apply():
         return resp
     resp = login_response(u, lg, pwd, True)
     resp.set_data(json.dumps({'ok': True, 'relogin': False, 'notes': notes}, ensure_ascii=False))
+    return resp
+
+
+@app.post('/api/setup/reset')
+def setup_reset():
+    """Сбросить привязку к домену: все выходят, при следующем входе — мастер."""
+    if not CONFIGURED:
+        return jsonify(ok=True)
+    bad = setup_guard()
+    if bad:
+        return bad
+    s = get_session()
+    old = LDAP_DOMAIN
+    save_config({'reset': True, 'org': ORG_NAME})
+    load_config()
+    audit('Сброс привязки к домену ' + old, s.get('user') if s else None, request.remote_addr)
+    with LOCK:
+        SESS.clear()
+    resp = jsonify(ok=True)
+    resp.delete_cookie('adt', path='/')
     return resp
 
 
