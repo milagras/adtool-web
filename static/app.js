@@ -1455,12 +1455,12 @@ async function showSetup(mode) {
         const j = await sfetch('/api/setup/apply', { domain: st.domain, servers, use_ssl: useSsl,
           login: $('#wzLogin').value.trim(), password: $('#wzPass').value, group: $('#wzGroup').value.trim(), org: $('#wzOrg').value.trim(),
           create_group: $('#wzMkGroup').checked, create_ous: $('#wzMkOu').checked });
-        el.innerHTML = '<h1><i class="lamp on big"></i>Подключение успешно</h1>' +
+        el.innerHTML = '<div class="wzok"><h1><i class="lamp on big"></i>Подключение успешно</h1>' +
           '<p>Сайт подключён к домену <b>' + esc(st.domain) + '</b>.</p>' +
           '<p class="muted">Контроллеры: ' + servers.map(esc).join(', ') + ' · ' + (useSsl ? 'LDAPS' : 'LDAP') + '</p>' +
           (j.notes && j.notes.length ? '<p class="muted">Сделано: ' + j.notes.map(esc).join(', ') + '</p>' : '') +
           (j.relogin ? '<p>Все пользователи вышли. Войдите заново уже в новый домен.</p>' : '') +
-          '<div class="btns"><button id="wzDone" class="primary">' + (j.relogin ? 'Ко входу' : 'Начать работу') + '</button></div>';
+          '<div class="btns"><button id="wzDone" class="primary">' + (j.relogin ? 'Ко входу' : 'Начать работу') + '</button></div></div>';
         $('#wzDone').onclick = () => {
           if (j.relogin) { CSRF = ''; showLogin(); $('#lErr').textContent = ''; }
           else location.reload();

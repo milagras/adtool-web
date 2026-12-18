@@ -285,3 +285,4 @@ ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 .lamp.on { background: #22c55e; box-shadow: 0 0 6px #22c55e99; }
 .lamp.off { background: #ef4444; box-shadow: 0 0 6px #ef444499; }
 .lamp.big { width: 14px; height: 14px; vertical-align: 2px; }
+.wzok { text-align: center; } .wzok .btns { justify-content: center; margin-top: 16px; }
