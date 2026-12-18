@@ -388,6 +388,20 @@ function showLogin(msg) {
   $('#lLogin').focus();
 }
 
+// лампочка связи с доменом в шапке: проверка сразу и раз в минуту
+let pingTimer = null;
+async function pingDomain() {
+  const l = $('#hLamp');
+  try {
+    const r = await fetch('/api/ping');
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 401) { clearInterval(pingTimer); pingTimer = null; return; }
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    l.className = 'lamp on'; l.title = 'Связь с доменом есть, отвечает ' + j.dc;
+  } catch (e) { l.className = 'lamp off'; l.title = 'Нет связи с доменом: ' + e.message; }
+}
+function startPing() { pingDomain(); if (!pingTimer) pingTimer = setInterval(pingDomain, 60000); }
+
 async function showApp() {
   const me = await api('/api/me');
   CSRF = me.csrf;
@@ -400,6 +414,8 @@ async function showApp() {
   setTitle(me.title);
   $('#me').textContent = me.name + ' (' + me.user + ')';
   $('#dom').textContent = me.domain + (me.ssl ? '' : ' · без LDAPS');
+  $('#hLamp').className = 'lamp'; $('#hLamp').title = 'Проверка связи…';
+  setTimeout(startPing, 0);
   $('#login').classList.add('hidden'); $('#setup').classList.add('hidden'); $('#app').classList.remove('hidden');
   window.ME = me;
   $('#uQ').focus();

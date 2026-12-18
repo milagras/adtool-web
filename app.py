@@ -2220,6 +2220,12 @@ def ps_quote(v):
     return "'" + str(v).replace("'", "''") + "'"
 
 
+@api('/api/ping')
+def ping():
+    """Проверка связи с доменом для лампочки в шапке."""
+    return {'ok': True, 'dc': getattr(g.conn.server, 'host', '')}
+
+
 @api('/api/settings/info')
 def settings_info():
     try:
