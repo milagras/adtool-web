@@ -280,3 +280,4 @@ ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 .pick.dcs label.chk input[disabled] + .gpname { opacity: .55; }
 .card.wide input[type=checkbox], .card.wide input[type=radio] { display: inline-block; width: auto; margin: 0; }
 .card.wide label.chk { margin: 8px 0; }
+#orgForm { align-items: center; margin: 8px 0 4px; } #orgForm input { width: 260px; padding: 5px 8px; }

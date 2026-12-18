@@ -109,6 +109,12 @@
           <p class="muted" id="domNote">Сменить домен или сбросить привязку может только администратор домена. После этого все пользователи выйдут.</p>
         </div>
         <div class="scard">
+          <h2>Название</h2>
+          <p class="muted">Показывается в заголовке: ADTool-<b id="orgPrev"></b></p>
+          <form id="orgForm" class="btns"><input id="orgIn" maxlength="40" placeholder="Название компании"><button id="orgSave" class="primary">Сохранить</button></form>
+          <p class="muted" id="orgNote">Пусто — будет просто ADTool. Менять может только администратор домена.</p>
+        </div>
+        <div class="scard">
           <h2>Брандмауэр на ПК и контроллерах (GPO)</h2>
           <p class="muted">Чтобы работали «Кто в системе», MAC и запуск репликации, компьютеры должны пускать сервер ADTool. Политика добавляет одно правило брандмауэра Windows: разрешить всё входящее только с IP этого сервера. Создаётся на PDC под вашей учёткой (нужны права администратора домена).</p>
           <div id="gpoStatus" class="gpostatus muted">Загружаю состояние…</div>

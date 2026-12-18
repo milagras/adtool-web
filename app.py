@@ -87,11 +87,12 @@ def load_config():
         with open(CONFIG_FILE, encoding='utf-8') as f:
             data = json.load(f)
         if data.get('reset'):  # привязка сброшена — домен из .env игнорируется до прохождения мастера
-            c.update(servers=[], domain='', base_dn='', port='')
+            c.update(servers=[], domain='', base_dn='', port='', org=data.get('org', c['org']))
             src = ''
         else:
             c.update(data)
-            src = 'веб-мастер (data/config.json)'
+            if data.get('domain'):
+                src = 'веб-мастер (data/config.json)'
     except (OSError, ValueError):
         pass
     apply_config(c, src)
@@ -736,6 +737,30 @@ def setup_reset():
     resp = jsonify(ok=True)
     resp.delete_cookie('adt', path='/')
     return resp
+
+
+def read_config_file():
+    try:
+        with open(CONFIG_FILE, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+@api('/api/settings/org', post=True)
+def settings_org():
+    """Название организации в заголовке: ADTool-<название>."""
+    if not g.s.get('da'):
+        raise ValueError('Менять название может только администратор домена')
+    org = re.sub(r'\s+', ' ', str(body().get('org') or '')).strip()
+    if len(org) > 40 or re.search(r'[<>"\\/]', org):
+        raise ValueError('Название: до 40 символов, без < > " / \\')
+    data = read_config_file()
+    data['org'] = org
+    save_config(data)
+    load_config()
+    audit('Название организации: ' + (org or '(пусто)'), g.s['user'], request.remote_addr)
+    return {'ok': True, 'title': TITLE, 'org': ORG_NAME}
 
 
 @app.post('/api/logout')
