@@ -3,7 +3,7 @@ set -e
 mkdir -p /data
 # Самоподписанный сертификат, если своего нет (положите cert.pem/key.pem в ./data, чтобы заменить)
 if [ ! -f /data/cert.pem ] || [ ! -f /data/key.pem ]; then
-  H="${PUBLIC_HOST:-localhost}"
+  H="${PUBLIC_HOST:-$(hostname -I 2>/dev/null | awk '{print $1}')}"; H="${H:-localhost}"
   case "$H" in *[!0-9.]*) SAN="DNS:$H" ;; *) SAN="IP:$H" ;; esac
   openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=$H" -addext "subjectAltName=$SAN" -keyout /data/key.pem -out /data/cert.pem
   chmod 600 /data/key.pem

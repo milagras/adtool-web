@@ -169,7 +169,7 @@ step "5. Параметры сайта"
 ask ORG_NAME "Название организации (заголовок «ADTool-<название>», можно пусто)" "$(env_get ORG_NAME)"
 note "Входить смогут только члены этой группы AD (вложенные тоже). Пусто — любой пользователь домена."
 G_DEF="$(env_get ALLOWED_GROUP)"; ask ALLOWED_GROUP "Группа доступа" "${G_DEF:-ADTool-Users}"
-H_DEF="$(env_get PUBLIC_HOST)"; [ -z "$H_DEF" ] || [ "$H_DEF" = 192.0.2.10 ] && H_DEF="$MYIP"
+H_DEF="$(env_get PUBLIC_HOST)"; [ -z "$H_DEF" ] && H_DEF="$MYIP"
 ask PUBLIC_HOST "IP или имя этого сервера (для сертификата и ссылки)" "$H_DEF"
 P_DEF="$(env_get PORT)"; P_DEF="${P_DEF:-8443}"
 while :; do

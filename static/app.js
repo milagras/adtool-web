@@ -26,6 +26,7 @@ async function api(path, body) {
     const r = await fetch(path, opt);
     let j = {}; try { j = await r.json(); } catch (e) { /* not json */ }
     if (r.status === 401) { showLogin(j.error); throw new Error(j.error || 'Требуется вход'); }
+    if (r.status === 503 && j.setup) { showSetup('first'); throw new Error(j.error); }
     if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
     return j;
   } finally { busy(false); }
@@ -382,7 +383,7 @@ function resultBox(title, j) {
 
 /* ---------- вход ---------- */
 function showLogin(msg) {
-  $('#app').classList.add('hidden'); $('#login').classList.remove('hidden');
+  $('#app').classList.add('hidden'); $('#setup').classList.add('hidden'); $('#login').classList.remove('hidden');
   $('#lErr').textContent = msg && msg !== 'Требуется вход' ? msg : '';
   $('#lLogin').focus();
 }
@@ -399,7 +400,8 @@ async function showApp() {
   setTitle(me.title);
   $('#me').textContent = me.name + ' (' + me.user + ')';
   $('#dom').textContent = me.domain + (me.ssl ? '' : ' · без LDAPS');
-  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
+  $('#login').classList.add('hidden'); $('#setup').classList.add('hidden'); $('#app').classList.remove('hidden');
+  window.ME = me;
   $('#uQ').focus();
 }
 
@@ -1302,6 +1304,10 @@ async function loadGpoStatus() {
 const loadSettings = run(async () => {
   const info = await api('/api/settings/info');
   gpoDomainDn = info.domain_dn;
+  const it = Object.fromEntries(info.items);
+  $('#domInfo').innerHTML = 'Подключено к <b>' + esc(it['Домен']) + '</b> · контроллеры: ' + esc(it['Контроллеры']) + '<br>Настройки из: ' + esc(it['Источник настроек домена']);
+  $('#domSwitch').disabled = !(window.ME && window.ME.da);
+  $('#domNote').classList.toggle('err', !(window.ME && window.ME.da));
   $('#setInfo').innerHTML = info.items.map(([k, v]) => '<tr><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('');
   if (!$('#gpoIp').value) $('#gpoIp').value = info.public_host || '';
   gpoCommand();
@@ -1355,6 +1361,102 @@ $('#ptForm').onsubmit = run(async e => {
     j.checks.map(([n, ok, t]) => '<li><span class="' + (ok ? 'st-ok' : 'st-no') + '">●</span> <b>' + esc(n) + '</b> <span class="muted">' + esc(t) + '</span></li>').join('') + '</ul>';
 });
 
+/* ---------- мастер подключения к домену ---------- */
+// mode: 'first' — первый запуск (без входа), 'switch' — смена домена из настроек
+async function sfetch(path, body) {
+  const opt = { headers: { 'X-CSRF-Token': CSRF } };
+  if (body !== undefined) { opt.method = 'POST'; opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
+  busy(true);
+  try {
+    const r = await fetch(path, opt);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  } finally { busy(false); }
+}
+
+async function showSetup(mode) {
+  const el = $('#setupCard');
+  $('#login').classList.add('hidden'); $('#app').classList.add('hidden'); $('#setup').classList.remove('hidden');
+  const first = mode === 'first';
+  let g;
+  try { g = await sfetch('/api/setup/guess'); } catch (e) { el.innerHTML = '<p class="err">' + esc(e.message) + '</p>'; return; }
+  const st = { domain: first ? g.domain : '', dcs: [], group: g.group, org: g.org };
+  const head = (n, text) => '<h1>' + (first ? 'Первичная настройка' : 'Подключение к другому домену') + '</h1>' +
+    '<p class="muted">Шаг ' + n + ' из 2 · ' + text + '</p>';
+  const cancel = first ? '' : '<button type="button" id="wzCancel">Отмена</button>';
+  const bindCancel = () => { const c = $('#wzCancel'); if (c) c.onclick = () => { $('#setup').classList.add('hidden'); $('#app').classList.remove('hidden'); }; };
+
+  const step1 = () => {
+    el.innerHTML = head(1, 'домен') +
+      (first ? '<p>Сайт ещё не подключён к Active Directory. Укажите домен — контроллеры найдутся сами.</p>' : '<p>Текущий домен: <b>' + esc(g.domain) + '</b></p>') +
+      '<label>DNS-имя домена<input id="wzDomain" value="' + esc(st.domain) + '" placeholder="corp.local"></label>' +
+      '<p class="muted small">Подсказка: на ПК в домене команда <code>echo %USERDNSDOMAIN%</code></p>' +
+      '<div class="err" id="wzErr"></div><div class="wzbtns">' + cancel + '<button class="primary" id="wzFind">Найти контроллеры</button></div>';
+    bindCancel();
+    const go = run(async () => {
+      $('#wzErr').textContent = '';
+      st.domain = $('#wzDomain').value.trim().toLowerCase();
+      if (!st.domain) { $('#wzErr').textContent = 'Введите имя домена'; return; }
+      $('#wzFind').textContent = 'Ищу…';
+      try { const j = await sfetch('/api/setup/discover', { domain: st.domain }); st.dcs = j.dcs; step2(); }
+      catch (e) { $('#wzErr').textContent = e.message; $('#wzFind').textContent = 'Найти контроллеры'; }
+    });
+    $('#wzFind').onclick = go;
+    $('#wzDomain').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    $('#wzDomain').focus();
+  };
+
+  const step2 = () => {
+    const anySsl = st.dcs.some(d => d.ldaps);
+    let pre = 0;
+    const rows = st.dcs.map((d, i) => {
+      const on = (anySsl ? d.ldaps : d.ldap) && pre++ < 2;
+      const badge = d.ldaps ? '<span class="st-ok">● LDAPS</span>' : d.ldap ? '<span class="st-warn">● только LDAP 389</span>' : '<span class="st-no">● нет связи</span>';
+      return '<label class="chk dcrow"><input type="checkbox" value="' + i + '"' + (on ? ' checked' : '') + (d.ldap ? '' : ' disabled') + '>' +
+        '<span class="gpname"><b>' + esc(d.host) + '</b> <span class="muted">' + esc(d.ip) + '</span><br>' + badge +
+        (d.ms !== null ? ' <span class="muted">· ' + d.ms + ' мс</span>' : '') + (d.near ? ' <span class="muted">· ваша подсеть</span>' : '') + '</span></label>';
+    }).join('');
+    el.innerHTML = head(2, 'контроллеры и проверка администратора') +
+      '<p class="muted">Найдено контроллеров: ' + st.dcs.length + '. Отмечены ближайшие рабочие — первый будет основным.</p>' +
+      '<div class="pick gp dcs">' + rows + '</div>' +
+      (anySsl ? '' : '<p class="err">LDAPS (636) не отвечает ни на одном контроллере — не будет работать смена пароля. Включите сертификат на DC или продолжите по LDAP.</p>') +
+      '<div class="wzgrid">' +
+      '<label>Логин администратора домена<input id="wzLogin" autocomplete="username" placeholder="admin"></label>' +
+      '<label>Пароль<input id="wzPass" type="password" autocomplete="current-password"></label>' +
+      '</div>' +
+      '<label>Группа доступа к сайту <span class="muted">(пусто — любой пользователь домена)</span><input id="wzGroup" value="' + esc(st.group) + '"></label>' +
+      '<label class="chk"><input type="checkbox" id="wzMkGroup" checked> создать группу, если её нет, и добавить меня</label>' +
+      '<label class="chk"><input type="checkbox" id="wzMkOu" checked> создать OU «' + esc(g.fired_ou) + '» и «' + esc(g.disabled_ou) + '», если их нет</label>' +
+      '<label>Название организации <span class="muted">(заголовок «ADTool-…», можно пусто)</span><input id="wzOrg" value="' + esc(st.org) + '"></label>' +
+      '<div class="err" id="wzErr"></div>' +
+      '<div class="wzbtns"><button type="button" id="wzBack">← Назад</button>' + cancel + '<button class="primary" id="wzGo">Подключиться</button></div>';
+    bindCancel();
+    $('#wzBack').onclick = step1;
+    const go = run(async () => {
+      $('#wzErr').textContent = '';
+      const servers = [...el.querySelectorAll('.dcs input:checked')].map(x => st.dcs[+x.value].host);
+      if (!servers.length) { $('#wzErr').textContent = 'Отметьте хотя бы один контроллер'; return; }
+      const useSsl = servers.every(h => st.dcs.find(d => d.host === h).ldaps);
+      $('#wzGo').textContent = 'Проверяю…';
+      try {
+        const j = await sfetch('/api/setup/apply', { domain: st.domain, servers, use_ssl: useSsl,
+          login: $('#wzLogin').value.trim(), password: $('#wzPass').value, group: $('#wzGroup').value.trim(), org: $('#wzOrg').value.trim(),
+          create_group: $('#wzMkGroup').checked, create_ous: $('#wzMkOu').checked });
+        if (j.notes && j.notes.length) toast('Сделано: ' + j.notes.join(', '));
+        if (j.relogin) { CSRF = ''; showLogin(); $('#lErr').textContent = ''; toast('Подключено к ' + st.domain + '. Войдите заново.'); }
+        else { setTitle(null); location.reload(); }
+      } catch (e) { $('#wzErr').textContent = e.message; $('#wzGo').textContent = 'Подключиться'; }
+    });
+    $('#wzGo').onclick = go;
+    $('#wzPass').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); go(); } };
+    $('#wzLogin').focus();
+  };
+  step1();
+}
+
+$('#domSwitch').onclick = () => showSetup('switch');
+
 /* ---------- старт ---------- */
 let EXTRAS = [];
 function initSearchExtras() {
@@ -1366,5 +1468,8 @@ function initSearchExtras() {
   ];
 }
 function setTitle(t) { if (!t) return; document.title = t; $('#lTitle').textContent = t; $('#hTitle').textContent = t; }
-fetch('/api/info').then(r => r.json()).then(j => setTitle(j.title)).catch(() => {});
-showApp().catch(() => showLogin());
+fetch('/api/info').then(r => r.json()).then(j => {
+  setTitle(j.title);
+  if (j.configured === false) showSetup('first');
+  else showApp().catch(() => showLogin());
+}).catch(() => showLogin());

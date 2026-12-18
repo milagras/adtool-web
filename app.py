@@ -27,6 +27,7 @@ from ldap3.core.exceptions import (LDAPBindError, LDAPException,
                                    LDAPInvalidCredentialsResult,
                                    LDAPOperationResult)
 from ldap3.utils.conv import escape_filter_chars as esc
+from ldap3.utils.dn import escape_rdn
 
 # ---------------------------------------------------------------- настройки
 
@@ -40,20 +41,65 @@ def env_bool(name, default):
     return default if v == '' else v.lower() in ('1', 'true', 'yes', 'on')
 
 
-LDAP_SERVERS = [s.strip() for s in env('LDAP_SERVER').split(',') if s.strip()]
-LDAP_DOMAIN = env('LDAP_DOMAIN')
-BASE_DN = env('LDAP_BASE_DN') or ','.join('DC=' + p for p in LDAP_DOMAIN.split('.') if p)
-USE_SSL = env_bool('LDAP_USE_SSL', True)
-LDAP_PORT = int(env('LDAP_PORT') or (636 if USE_SSL else 389))
 TLS_VERIFY = env_bool('LDAP_TLS_VERIFY', False)
 CA_FILE = env('LDAP_CA_FILE')
-ALLOWED_GROUP = env('ALLOWED_GROUP')
 SESSION_TTL = int(env('SESSION_MINUTES') or 30) * 60
 DATA_DIR = env('DATA_DIR') or '/var/lib/adtool'
 AUDIT_FILE = os.path.join(DATA_DIR, 'audit.log')
+CONFIG_FILE = os.path.join(DATA_DIR, 'config.json')
 COOKIE_SECURE = env_bool('COOKIE_SECURE', True)
-ORG_NAME = env('ORG_NAME')
-TITLE = f'ADTool-{ORG_NAME}' if ORG_NAME else 'ADTool'
+
+# Подключение к домену: из .env, поверх — из data/config.json (его пишет веб-мастер).
+# Меняется на лету через apply_config(), поэтому это глобальные переменные модуля.
+LDAP_SERVERS, LDAP_DOMAIN, BASE_DN, USE_SSL, LDAP_PORT, TLS = [], '', '', True, 636, None
+ALLOWED_GROUP, ORG_NAME, TITLE, CONFIGURED, CONFIG_SOURCE = '', '', 'ADTool', False, ''
+
+
+def make_tls(use_ssl):
+    if not use_ssl:
+        return None
+    return Tls(validate=ssl.CERT_REQUIRED if TLS_VERIFY else ssl.CERT_NONE,
+               ca_certs_file=CA_FILE if CA_FILE and os.path.exists(CA_FILE) else None)
+
+
+def apply_config(c, source):
+    global LDAP_SERVERS, LDAP_DOMAIN, BASE_DN, USE_SSL, LDAP_PORT, TLS
+    global ALLOWED_GROUP, ORG_NAME, TITLE, CONFIGURED, CONFIG_SOURCE
+    LDAP_SERVERS = [x.strip() for x in c.get('servers', []) if x.strip()]
+    LDAP_DOMAIN = (c.get('domain') or '').strip().lower()
+    BASE_DN = c.get('base_dn') or ','.join('DC=' + p for p in LDAP_DOMAIN.split('.') if p)
+    USE_SSL = bool(c.get('use_ssl', True))
+    LDAP_PORT = int(c.get('port') or (636 if USE_SSL else 389))
+    TLS = make_tls(USE_SSL)
+    ALLOWED_GROUP = (c.get('group') or '').strip()
+    ORG_NAME = (c.get('org') or '').strip()
+    TITLE = f'ADTool-{ORG_NAME}' if ORG_NAME else 'ADTool'
+    CONFIGURED = bool(LDAP_SERVERS and LDAP_DOMAIN)
+    CONFIG_SOURCE = source if CONFIGURED else ''
+
+
+def load_config():
+    c = {'servers': env('LDAP_SERVER').split(','), 'domain': env('LDAP_DOMAIN'), 'base_dn': env('LDAP_BASE_DN'),
+         'use_ssl': env_bool('LDAP_USE_SSL', True), 'port': env('LDAP_PORT'),
+         'group': env('ALLOWED_GROUP'), 'org': env('ORG_NAME')}
+    src = '.env'
+    try:
+        with open(CONFIG_FILE, encoding='utf-8') as f:
+            c.update(json.load(f))
+        src = 'веб-мастер (data/config.json)'
+    except (OSError, ValueError):
+        pass
+    apply_config(c, src)
+
+
+def save_config(c):
+    os.makedirs(DATA_DIR, exist_ok=True)
+    tmp = CONFIG_FILE + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(c, f, ensure_ascii=False, indent=1)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, CONFIG_FILE)
+
 FIRED_OU = env('FIRED_OU') or 'Уволенные'   # имя OU или её полный DN
 DISABLED_OU = env('DISABLED_OU') or 'Отключенные'
 
@@ -75,32 +121,30 @@ EXTRA_ATTRS = parse_extra_attrs(env('EXTRA_USER_ATTRS'))
 # «только люди»: учётка должна иметь хотя бы один из этих атрибутов (пусто — проверка отключена)
 PEOPLE_REQUIRE = [x.strip() for x in env('PEOPLE_REQUIRE_ATTRS').split(',') if x.strip()]
 
-if not LDAP_SERVERS or not LDAP_DOMAIN:
-    raise SystemExit('Заполните LDAP_SERVER и LDAP_DOMAIN в /etc/adtool.env')
-
-TLS = None
-if USE_SSL:
-    TLS = Tls(validate=ssl.CERT_REQUIRED if TLS_VERIFY else ssl.CERT_NONE,
-              ca_certs_file=CA_FILE if CA_FILE and os.path.exists(CA_FILE) else None)
+load_config()
 
 # ------------------------------------------------------------------- LDAP
 
 
-def _server(host):
-    return Server(host, port=LDAP_PORT, use_ssl=USE_SSL, tls=TLS, get_info=NONE, connect_timeout=5)
+def _server(host, use_ssl=None, port=None):
+    use_ssl = USE_SSL if use_ssl is None else use_ssl
+    port = port or (LDAP_PORT if use_ssl == USE_SSL else (636 if use_ssl else 389))
+    return Server(host, port=port, use_ssl=use_ssl, tls=TLS if use_ssl == USE_SSL else make_tls(use_ssl),
+                  get_info=NONE, connect_timeout=5)
 
 
-def bind_name(login):
-    return login if ('@' in login or '\\' in login) else f'{login}@{LDAP_DOMAIN}'
+def bind_name(login, domain=None):
+    return login if ('@' in login or '\\' in login) else f'{login}@{domain or LDAP_DOMAIN}'
 
 
-def ldap_connect(login, password, host=None):
-    """Подключение к первому доступному DC. При ошибке — текст причины по каждому DC."""
+def ldap_connect(login, password, host=None, servers=None, domain=None, use_ssl=None):
+    """Подключение к первому доступному DC. При ошибке — текст причины по каждому DC.
+    servers/domain/use_ssl — для мастера настройки (другой домен, ещё не сохранённый)."""
     if not password:
         raise LDAPBindError('Пустой пароль')
     errors = []
-    for h in ([host] if host else LDAP_SERVERS):
-        c = Connection(_server(h), user=bind_name(login), password=password,
+    for h in ([host] if host else (servers or LDAP_SERVERS)):
+        c = Connection(_server(h, use_ssl), user=bind_name(login, domain), password=password,
                        authentication=SIMPLE, raise_exceptions=True, receive_timeout=20,
                        auto_referrals=False)
         try:
@@ -350,6 +394,8 @@ def api(rule, post=False):
     def deco(f):
         @wraps(f)
         def wrapper(*a, **kw):
+            if not CONFIGURED:
+                return jsonify(error='Домен не настроен', setup=True), 503
             s = get_session()
             if not s:
                 return jsonify(error='Требуется вход'), 401
@@ -422,6 +468,8 @@ def login():
         FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
         if len(FAILS[ip]) >= 8:
             return jsonify(error='Слишком много попыток, подождите 10 минут'), 429
+    if not CONFIGURED:
+        return jsonify(error='Домен не настроен', setup=True), 503
     b = body()
     lg, pwd = (b.get('login') or '').strip(), b.get('password') or ''
     if not lg or not pwd:
@@ -448,18 +496,220 @@ def login():
             if not any(e.get('type') == 'searchResEntry' for e in c.response):
                 audit('Вход запрещён (нет в группе)', u.s('sAMAccountName'), ip)
                 return jsonify(error=f'Нет доступа: вы не в группе {ALLOWED_GROUP}'), 403
+        da = is_domain_admin(c, u.dn, BASE_DN)
     except Exception as e:
         return jsonify(error=ldap_err(e)), 500
     finally:
         c.unbind()
+    audit('Вход', u.s('sAMAccountName'), ip)
+    return login_response(u, lg, pwd, da)
+
+
+def login_response(u, lg, pwd, da):
     tok = secrets.token_urlsafe(32)
     with LOCK:
         SESS[tok] = {'login': lg, 'pwd': pwd, 'user': u.s('sAMAccountName'),
                      'name': u.s('displayName') or u.s('cn'), 'csrf': secrets.token_urlsafe(24),
-                     'exp': now + SESSION_TTL}
-    audit('Вход', u.s('sAMAccountName'), ip)
+                     'exp': time.time() + SESSION_TTL, 'da': da}
     resp = jsonify(ok=True)
     resp.set_cookie('adt', tok, httponly=True, secure=COOKIE_SECURE, samesite='Strict', path='/')
+    return resp
+
+
+def is_domain_admin(conn, user_dn, base_dn):
+    """Состоит ли (в т.ч. через вложенные группы) в Domain Admins / Enterprise Admins / Administrators."""
+    dsid = sid_str(read(conn, base_dn, ['objectSid']).b('objectSid'))
+    for sid in (f'{dsid}-512', f'{dsid}-519', 'S-1-5-32-544'):
+        grp = search(conn, f'(&(objectClass=group)(objectSid={sid}))', ['cn'], base=base_dn, limit=1)
+        if not grp:
+            continue
+        conn.search(user_dn, f'(memberOf:{CHAIN}:={esc(grp[0].dn)})', search_scope=BASE, attributes=['cn'])
+        if any(e.get('type') == 'searchResEntry' for e in conn.response):
+            return True
+    return False
+
+
+# ------------------------------------------------- мастер подключения к домену
+
+def guess_domain():
+    try:
+        with open('/etc/resolv.conf', encoding='ascii', errors='ignore') as f:
+            for ln in f:
+                p = ln.split()
+                if len(p) > 1 and p[0] in ('search', 'domain'):
+                    return p[1].lower()
+    except OSError:
+        pass
+    fq = socket.getfqdn()
+    return fq.split('.', 1)[1].lower() if '.' in fq else ''
+
+
+def discover_dcs(domain):
+    """Контроллеры домена через DNS (SRV), с проверкой LDAPS/LDAP и временем отклика."""
+    names = []
+    try:
+        import dns.resolver
+        ans = dns.resolver.resolve(f'_ldap._tcp.dc._msdcs.{domain}', 'SRV', lifetime=5)
+        names = sorted({str(r.target).rstrip('.').lower() for r in ans})
+    except Exception:
+        pass
+    if not names:  # запасной путь: A-записи самого домена = IP контроллеров
+        for ip in resolve_ip(domain):
+            try:
+                names.append(socket.gethostbyaddr(ip)[0].lower())
+            except OSError:
+                names.append(ip)
+
+    def probe(name):
+        ips = resolve_ip(name)
+        r = {'host': name, 'ip': ips[0] if ips else '', 'ldaps': False, 'ldap': False, 'ms': None, 'near': False}
+        if not ips:
+            return r
+        t0 = time.time()
+        r['ldaps'] = port_open(ips[0], 636)
+        if r['ldaps']:
+            r['ms'] = int((time.time() - t0) * 1000)
+        r['ldap'] = r['ldaps'] or port_open(ips[0], 389)
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sk:
+                sk.connect((ips[0], 53))
+                r['near'] = sk.getsockname()[0].rsplit('.', 1)[0] == ips[0].rsplit('.', 1)[0]
+        except OSError:
+            pass
+        return r
+
+    with ThreadPoolExecutor(8) as ex:
+        dcs = list(ex.map(probe, names))
+    return sorted(dcs, key=lambda d: (not d['ldaps'], not d['ldap'], not d['near'], d['ms'] or 9999, d['host']))
+
+
+def setup_guard():
+    """Первичная настройка — без входа; смена домена — только администратору домена."""
+    if not CONFIGURED:
+        return None
+    s = get_session()
+    if not s:
+        return (jsonify(error='Требуется вход'), 401)
+    if request.method == 'POST' and request.headers.get('X-CSRF-Token') != s['csrf']:
+        return (jsonify(error='Неверный CSRF-токен, обновите страницу'), 403)
+    if not s.get('da'):
+        return (jsonify(error='Менять домен может только администратор домена'), 403)
+    return None
+
+
+@app.get('/api/setup/guess')
+def setup_guess():
+    bad = setup_guard()
+    if bad:
+        return bad
+    return jsonify(domain=guess_domain() if not CONFIGURED else LDAP_DOMAIN,
+                   group=ALLOWED_GROUP or 'ADTool-Users', org=ORG_NAME, configured=CONFIGURED,
+                   fired_ou=FIRED_OU, disabled_ou=DISABLED_OU)
+
+
+@app.post('/api/setup/discover')
+def setup_discover():
+    bad = setup_guard()
+    if bad:
+        return bad
+    domain = (body().get('domain') or '').strip().lower().rstrip('.')
+    if not re.fullmatch(r'[a-z0-9-]+(\.[a-z0-9-]+)+', domain):
+        return jsonify(error='Введите DNS-имя домена, например corp.local'), 400
+    dcs = discover_dcs(domain)
+    if not dcs:
+        return jsonify(error=f'Контроллеры домена {domain} не найдены в DNS. Сервер смотрит в DNS домена?'), 404
+    return jsonify(domain=domain, dcs=dcs)
+
+
+@app.post('/api/setup/apply')
+def setup_apply():
+    """Проверить учётку администратора нового домена, при необходимости создать группу и OU, сохранить."""
+    bad = setup_guard()
+    if bad:
+        return bad
+    ip, now = request.remote_addr, time.time()
+    with LOCK:
+        FAILS[ip] = [t for t in FAILS.get(ip, []) if now - t < 600]
+        if len(FAILS[ip]) >= 8:
+            return jsonify(error='Слишком много попыток, подождите 10 минут'), 429
+    b = body()
+    domain = (b.get('domain') or '').strip().lower()
+    servers = [x.strip() for x in (b.get('servers') or []) if isinstance(x, str) and x.strip()]
+    use_ssl = bool(b.get('use_ssl', True))
+    lg, pwd = (b.get('login') or '').strip(), b.get('password') or ''
+    group, org = (b.get('group') or '').strip(), (b.get('org') or '').strip()
+    if not domain or not servers:
+        return jsonify(error='Выберите хотя бы один контроллер'), 400
+    if not lg or not pwd:
+        return jsonify(error='Введите логин и пароль администратора домена'), 400
+    base = ','.join('DC=' + p for p in domain.split('.'))
+    try:
+        c = ldap_connect(lg, pwd, servers=servers, domain=domain, use_ssl=use_ssl)
+    except (LDAPBindError, LDAPInvalidCredentialsResult):
+        with LOCK:
+            FAILS[ip].append(now)
+        audit(f'Мастер: неверный пароль для {domain}', lg, ip)
+        return jsonify(error='Неверный логин или пароль'), 403
+    except LDAPException as e:
+        return jsonify(error=f'Нет связи с контроллерами: {e}'), 502
+    notes = []
+    try:
+        sam = lg.split('\\')[-1].split('@')[0]
+        res = search(c, f'(&{F_USER}(|(sAMAccountName={esc(sam)})(userPrincipalName={esc(lg)})))',
+                     ['sAMAccountName', 'displayName', 'cn'], base=base, limit=1)
+        if not res:
+            return jsonify(error='Учётка не найдена в этом домене'), 403
+        u = res[0]
+        if not is_domain_admin(c, u.dn, base):
+            audit(f'Мастер: {domain} — не администратор домена', u.s('sAMAccountName'), ip)
+            return jsonify(error='Подключить сайт к домену может только администратор домена (Domain Admins)'), 403
+        if group:
+            found = search(c, f'(&(objectClass=group)(|(cn={esc(group)})(sAMAccountName={esc(group)})))',
+                           ['cn'], base=base, limit=1)
+            if found:
+                gdn = found[0].dn
+            elif b.get('create_group'):
+                gdn = f'CN={escape_rdn(group)},CN=Users,{base}'
+                c.add(gdn, ['top', 'group'], {'sAMAccountName': group, 'groupType': '-2147483646',
+                                               'description': 'Доступ к ADTool Web'})
+                notes.append(f'создана группа {group}')
+            else:
+                return jsonify(error=f'Группа {group} не найдена. Отметьте «создать группу» или очистите поле'), 400
+            if b.get('create_group'):
+                try:
+                    c.modify(gdn, {'member': [(MODIFY_ADD, [u.dn])]})
+                    notes.append(f'{u.s("sAMAccountName")} добавлен в {group}')
+                except LDAPOperationResult as e:
+                    if e.description != 'entryAlreadyExists':
+                        raise
+        if b.get('create_ous'):
+            for name in (FIRED_OU, DISABLED_OU):
+                if name.upper().startswith('OU='):
+                    continue
+                if not search(c, f'(&(objectClass=organizationalUnit)(ou={esc(name)}))', ['ou'], base=base, limit=1):
+                    c.add(f'OU={escape_rdn(name)},{base}', 'organizationalUnit')
+                    notes.append(f'создана OU {name}')
+    except LDAPException as e:
+        return jsonify(error=ldap_err(e)), 400
+    finally:
+        c.unbind()
+
+    switching = CONFIGURED
+    old = LDAP_DOMAIN
+    cfg = {'domain': domain, 'servers': servers, 'base_dn': '', 'use_ssl': use_ssl, 'port': '',
+           'group': group, 'org': org}
+    save_config(cfg)
+    apply_config(cfg, 'веб-мастер (data/config.json)')
+    audit(('Смена домена ' + old + ' → ' if switching else 'Первичная настройка: ') + domain +
+          f' (DC: {", ".join(servers)})' + ('; ' + '; '.join(notes) if notes else ''), u.s('sAMAccountName'), ip)
+    if switching:
+        with LOCK:
+            SESS.clear()  # все выходят и входят заново уже в новый домен
+        resp = jsonify(ok=True, relogin=True, notes=notes)
+        resp.delete_cookie('adt', path='/')
+        return resp
+    resp = login_response(u, lg, pwd, True)
+    resp.set_data(json.dumps({'ok': True, 'relogin': False, 'notes': notes}, ensure_ascii=False))
     return resp
 
 
@@ -473,15 +723,17 @@ def logout():
 
 @app.get('/api/info')
 def info():
-    return jsonify(title=TITLE, domain=LDAP_DOMAIN)
+    return jsonify(title=TITLE, domain=LDAP_DOMAIN, configured=CONFIGURED)
 
 
 @app.get('/api/me')
 def me():
+    if not CONFIGURED:
+        return jsonify(error='Домен не настроен', setup=True), 503
     s = get_session()
     if not s:
         return jsonify(error='Требуется вход'), 401
-    return jsonify(user=s['user'], name=s['name'], csrf=s['csrf'], domain=LDAP_DOMAIN, ssl=USE_SSL, title=TITLE,
+    return jsonify(user=s['user'], name=s['name'], csrf=s['csrf'], domain=LDAP_DOMAIN, ssl=USE_SSL, title=TITLE, da=bool(s.get('da')),
                    fired_ou=ou_short(FIRED_OU), disabled_ou=ou_short(DISABLED_OU),
                    extra_cols=[lab for _, lab in EXTRA_ATTRS])
 
@@ -1925,16 +2177,16 @@ def settings_info():
     except Exception:
         pdc = ''
     return {'items': [
-        ['Домен', LDAP_DOMAIN], ['Базовый DN', BASE_DN], ['Контроллеры', ', '.join(LDAP_SERVERS)],
+        ['Источник настроек домена', CONFIG_SOURCE], ['Домен', LDAP_DOMAIN], ['Базовый DN', BASE_DN], ['Контроллеры', ', '.join(LDAP_SERVERS)],
         ['PDC-эмулятор', pdc], ['Подключение', f'{"LDAPS" if USE_SSL else "LDAP"}, порт {LDAP_PORT}'
                                 + (', сертификат проверяется' if TLS_VERIFY else ', сертификат не проверяется')],
         ['Группа доступа', ALLOWED_GROUP or 'любой пользователь домена'], ['Сессия', f'{SESSION_TTL // 60} мин'],
-        ['Адрес сайта', f'https://{env("PUBLIC_HOST")}:{env("PORT") or "8443"}'],
+        ['Адрес сайта', f'https://{request.host}'],
         ['OU «Уволить»', FIRED_OU], ['OU «Отключить»', DISABLED_OU],
         ['Свои атрибуты', ', '.join(f'{a} → {l}' for a, l in EXTRA_ATTRS) or '—'],
         ['«Только люди» требует', ', '.join(PEOPLE_REQUIRE) or '—'],
         ['Часовой пояс', env('TZ') or 'UTC'],
-    ], 'public_host': env('PUBLIC_HOST'), 'domain_dn': BASE_DN}
+    ], 'public_host': env('PUBLIC_HOST') or request.host.split(':')[0], 'domain_dn': BASE_DN}
 
 
 @api('/api/settings/gpo/status')

@@ -268,3 +268,15 @@ details .row input { font-family: Consolas, monospace; font-size: 13px; }
 ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 #ptForm input { width: 320px; }
 .scard code { font-size: 12px; padding: 1px 5px; user-select: text; }
+/* мастер подключения */
+.card.wide { width: 600px; max-width: 94vw; max-height: 94vh; overflow: auto; }
+.card.wide label > input:not([type=checkbox]):not([type=radio]) { margin: 4px 0 0; }
+.card.wide p.small { font-size: 12px; margin-top: -2px; }
+.card.wide .wzbtns { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+.card.wide .wzbtns button { width: auto; margin: 0; }
+.card.wide .wzbtns .primary { min-width: 180px; }
+.wzgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.pick.dcs { width: 100%; max-height: 240px; }
+.pick.dcs label.chk input[disabled] + .gpname { opacity: .55; }
+.card.wide input[type=checkbox], .card.wide input[type=radio] { display: inline-block; width: auto; margin: 0; }
+.card.wide label.chk { margin: 8px 0; }

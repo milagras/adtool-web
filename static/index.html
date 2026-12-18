@@ -20,6 +20,8 @@
   </form>
 </div>
 
+<div id="setup" class="login hidden"><div class="card wide" id="setupCard"></div></div>
+
 <div id="app" class="hidden">
   <header>
     <b class="logo" id="hTitle">ADTool</b><span id="dom" class="muted"></span>
@@ -100,6 +102,12 @@
 
     <section id="tab-settings" class="tab hidden">
       <div class="settings">
+        <div class="scard">
+          <h2>Домен</h2>
+          <p id="domInfo" class="muted"></p>
+          <div class="btns"><button id="domSwitch">Подключиться к другому домену…</button></div>
+          <p class="muted" id="domNote">Сменить домен может только администратор домена. После переключения все пользователи выйдут и войдут заново.</p>
+        </div>
         <div class="scard">
           <h2>Брандмауэр на ПК и контроллерах (GPO)</h2>
           <p class="muted">Чтобы работали «Кто в системе», MAC и запуск репликации, компьютеры должны пускать сервер ADTool. Политика добавляет одно правило брандмауэра Windows: разрешить всё входящее только с IP этого сервера. Создаётся на PDC под вашей учёткой (нужны права администратора домена).</p>
