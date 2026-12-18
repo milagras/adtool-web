@@ -31,6 +31,7 @@
       <button data-tab="log">Журнал</button>
     </nav>
     <span class="spacer"></span>
+    <button id="gear" class="ico" title="Настройки"></button>
     <span id="me" class="muted"></span>
     <button id="logout" class="ghost">Выйти</button>
   </header>
@@ -94,6 +95,43 @@
       <div class="split left">
         <div class="replist" id="rList"></div>
         <div class="tablewrap" id="rTable"><p class="muted pad">Выберите отчёт слева</p></div>
+      </div>
+    </section>
+
+    <section id="tab-settings" class="tab hidden">
+      <div class="settings">
+        <div class="scard">
+          <h2>Брандмауэр на ПК и контроллерах (GPO)</h2>
+          <p class="muted">Чтобы работали «Кто в системе», MAC и запуск репликации, компьютеры должны пускать сервер ADTool. Политика добавляет одно правило брандмауэра Windows: разрешить всё входящее только с IP этого сервера. Создаётся на PDC под вашей учёткой (нужны права администратора домена).</p>
+          <div id="gpoStatus" class="gpostatus muted">Загружаю состояние…</div>
+          <div class="sform">
+            <label>IP сервера ADTool<input id="gpoIp" placeholder="10.0.0.24"></label>
+            <div class="sl">Куда привязать</div>
+            <label class="chk"><input type="radio" name="gpoT" value="domain" checked> ко всему домену <span class="muted">(все ПК, серверы и DC)</span></label>
+            <label class="chk"><input type="radio" name="gpoT" value="ou"> к выбранным OU <button type="button" class="link" id="gpoPick">выбрать…</button></label>
+            <div class="mp-chosen" id="gpoOus"></div>
+            <label class="chk"><input type="radio" name="gpoT" value="none"> только создать, не привязывать</label>
+            <div class="btns"><button class="primary" id="gpoApply">Создать / обновить политику</button><button id="gpoRefresh">Обновить состояние</button></div>
+            <pre class="out hidden" id="gpoOut"></pre>
+          </div>
+          <details>
+            <summary>Сделать вручную (PowerShell на контроллере домена)</summary>
+            <p class="muted">Если кнопка не сработала (нет доступа к PDC по WMI/SMB): скачайте скрипт, положите рядом и выполните от администратора домена.</p>
+            <div class="row"><input id="gpoCmd" readonly><button type="button" class="ico" id="gpoCopy" title="Скопировать"></button></div>
+            <div class="btns"><button id="gpoDl">Скачать ADTool-Firewall-GPO.ps1</button></div>
+          </details>
+        </div>
+        <div class="scard">
+          <h2>Проверить доступ к компьютеру</h2>
+          <p class="muted">После применения политики (<code>gpupdate /force</code> на ПК или ~90 минут) здесь должны быть зелёные порты.</p>
+          <form class="bar" id="ptForm"><input id="ptHost" placeholder="Имя ПК или IP, например PC01"><button class="primary">Проверить</button></form>
+          <div id="ptOut"></div>
+        </div>
+        <div class="scard">
+          <h2>Текущие настройки</h2>
+          <p class="muted">Меняются в файле <code>.env</code> на сервере (или мастером <code>./setup.sh</code>), затем <code>docker compose up -d</code>.</p>
+          <table class="kv" id="setInfo"></table>
+        </div>
       </div>
     </section>
 

@@ -420,12 +420,14 @@ $('#loginForm').onsubmit = async e => {
 $('#logout').onclick = run(async () => { await api('/api/logout', {}); CSRF = ''; showLogin(); });
 
 /* ---------- вкладки ---------- */
-$('#tabs').onclick = e => {
-  const b = e.target.closest('button[data-tab]'); if (!b) return;
-  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x === b));
-  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('hidden', t.id !== 'tab-' + b.dataset.tab));
-  if (b.dataset.tab === 'log') loadLog();
-};
+function showTab(name) {
+  document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('active', x.dataset.tab === name));
+  $('#gear').classList.toggle('on', name === 'settings');
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('hidden', t.id !== 'tab-' + name));
+  if (name === 'log') loadLog();
+  if (name === 'settings') loadSettings();
+}
+$('#tabs').onclick = e => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); };
 
 /* ---------- общая карточка объекта ---------- */
 function detailHtml(title, buttons, fields, groups) {
@@ -1178,7 +1180,7 @@ async function membersToGroups(rows, move) {
 
 // перейти к объекту на его вкладке
 async function openObject(m) {
-  const go = tab => document.querySelector('#tabs button[data-tab=' + tab + ']').click();
+  const go = tab => showTab(tab);
   const key = m['Логин'] || m['Имя'];
   if (m['Тип'] === 'пользователь') { go('users'); $('#uQ').value = key; $('#uQ').dispatchEvent(new Event('input')); uQuery = key; await searchUsers(m._dn); await loadUser(m._dn); }
   else if (m['Тип'] === 'компьютер') { go('computers'); $('#cQ').value = m['Имя']; $('#cQ').dispatchEvent(new Event('input')); cQuery = m['Имя']; await searchComps(m._dn); await loadComp(m._dn); }
@@ -1262,6 +1264,96 @@ $('#rUnlock').onclick = run(async () => {
 /* ---------- журнал ---------- */
 const loadLog = run(async () => { const j = await api('/api/log'); table('logTable', j.rows); });
 $('#logReload').onclick = loadLog;
+
+/* ---------- настройки ---------- */
+ICON.gear = svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>');
+$('#gear').innerHTML = ICON.gear;
+$('#gear').onclick = () => showTab('settings');
+$('#gpoCopy').innerHTML = ICON.copy;
+
+let gpoTargets = [], gpoDomainDn = '';
+const gpoMode = () => document.querySelector('input[name=gpoT]:checked').value;
+
+function gpoCommand() {
+  const ip = $('#gpoIp').value.trim() || '<IP>';
+  const q = v => "'" + v.replace(/'/g, "''") + "'";
+  let c = '.\\ADTool-Firewall-GPO.ps1 -SourceIP ' + ip;
+  if (gpoMode() === 'ou' && gpoTargets.length) c += ' -Target ' + gpoTargets.map(t => q(t.dn)).join(',');
+  if (gpoMode() === 'none') c += ' -NoLink';
+  $('#gpoCmd').value = c;
+}
+function drawGpoOus() {
+  $('#gpoOus').innerHTML = gpoTargets.map((t, i) => '<span class="chip">' + esc(t.path) + '<button type="button" data-i="' + i + '" title="Убрать">' + ICON.clear + '</button></span>').join('');
+  $('#gpoOus').querySelectorAll('button').forEach(b => b.onclick = () => { gpoTargets.splice(+b.dataset.i, 1); drawGpoOus(); gpoCommand(); });
+  gpoCommand();
+}
+
+async function loadGpoStatus() {
+  const el = $('#gpoStatus');
+  el.textContent = 'Загружаю состояние…';
+  const j = await api('/api/settings/gpo/status');
+  if (!j.gpos.length) { el.innerHTML = '<span class="st-no">●</span> Политика ещё не создана.'; return; }
+  el.innerHTML = j.gpos.map(gp => '<div><span class="' + (gp.links.some(l => l.enabled) && !gp.disabled ? 'st-ok' : 'st-warn') + '">●</span> <b>' + esc(gp.name) + '</b>' +
+    ' <span class="muted">· изменена ' + esc(gp.changed) + (gp.disabled ? ' · <span class="err">отключена</span>' : '') + '</span><br>' +
+    (gp.links.length ? 'Привязана к: ' + gp.links.map(l => esc(l.path) + (l.enabled ? '' : ' <span class="muted">(ссылка выключена)</span>')).join(', ')
+      : '<span class="err">Ни к чему не привязана</span> — на ПК не действует') + '</div>').join('');
+}
+
+const loadSettings = run(async () => {
+  const info = await api('/api/settings/info');
+  gpoDomainDn = info.domain_dn;
+  $('#setInfo').innerHTML = info.items.map(([k, v]) => '<tr><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('');
+  if (!$('#gpoIp').value) $('#gpoIp').value = info.public_host || '';
+  gpoCommand();
+  await loadGpoStatus();
+});
+
+$('#gpoIp').oninput = gpoCommand;
+document.querySelectorAll('input[name=gpoT]').forEach(r => r.onchange = gpoCommand);
+$('#gpoPick').onclick = run(async () => {
+  const ous = await allOus();
+  const rows = ous.filter(o => !o.path.endsWith('(контейнер)')).map(o => ({ _dn: o.dn, 'Имя': o.path }));
+  const pick = await groupPicker(rows, { title: 'OU для привязки политики', okText: 'Выбрать', hideIn: false, note: () => '',
+    inSet: new Set() });
+  if (!pick) return;
+  pick.forEach(dn => { if (!gpoTargets.some(t => t.dn === dn)) gpoTargets.push({ dn, path: rows.find(r => r._dn === dn)['Имя'] }); });
+  document.querySelector('input[name=gpoT][value=ou]').checked = true;
+  drawGpoOus();
+});
+$('#gpoRefresh').onclick = run(loadGpoStatus);
+$('#gpoApply').onclick = run(async () => {
+  const ip = $('#gpoIp').value.trim();
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) return toast('Укажите IP сервера ADTool', true);
+  const mode = gpoMode();
+  if (mode === 'ou' && !gpoTargets.length) return toast('Выберите OU или «ко всему домену»', true);
+  const where = mode === 'domain' ? 'ко всему домену' : mode === 'ou' ? 'к ' + gpoTargets.length + ' OU' : 'без привязки';
+  if (!await confirmBox('Политика брандмауэра', 'Создать/обновить политику «разрешить всё входящее с ' + ip + '» и привязать ' + where + '? Выполнится на PDC, до 2 минут.')) return;
+  const out = $('#gpoOut');
+  out.classList.remove('hidden'); out.classList.remove('err-out'); out.textContent = 'Выполняю на PDC…';
+  try {
+    const j = await api('/api/settings/gpo/apply', { ip, targets: mode === 'ou' ? gpoTargets.map(t => t.dn) : [], nolink: mode === 'none' });
+    out.textContent = 'PDC: ' + j.pdc + '\n\n' + j.output;
+    out.classList.toggle('err-out', !j.ok);
+    toast(j.ok ? 'Политика применена' : 'Политика не применена — смотрите вывод', !j.ok);
+  } catch (e) {
+    out.textContent = 'Ошибка: ' + e.message + '\n\nЕсли нет доступа к PDC по WMI/SMB — используйте «Сделать вручную» ниже.';
+    out.classList.add('err-out');
+  }
+  await loadGpoStatus();
+});
+$('#gpoCopy').onclick = async () => toast(await copyText($('#gpoCmd').value) ? 'Команда скопирована' : 'Не удалось скопировать', false);
+$('#gpoDl').onclick = run(async () => {
+  const j = await api('/api/settings/gpo/script');
+  download('ADTool-Firewall-GPO.ps1', '\ufeff' + j.text.replace(/\r?\n/g, '\r\n'), 'text/plain;charset=utf-8');
+});
+$('#ptForm').onsubmit = run(async e => {
+  e.preventDefault();
+  const h = $('#ptHost').value.trim(); if (!h) return;
+  $('#ptOut').innerHTML = '<p class="muted">Проверяю…</p>';
+  const j = await api('/api/settings/porttest?host=' + encodeURIComponent(h));
+  $('#ptOut').innerHTML = '<p><b>' + esc(j.host) + '</b> <span class="muted">' + esc(j.ip) + '</span></p><ul class="ports">' +
+    j.checks.map(([n, ok, t]) => '<li><span class="' + (ok ? 'st-ok' : 'st-no') + '">●</span> <b>' + esc(n) + '</b> <span class="muted">' + esc(t) + '</span></li>').join('') + '</ul>';
+});
 
 /* ---------- старт ---------- */
 let EXTRAS = [];

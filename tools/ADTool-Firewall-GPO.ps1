@@ -5,6 +5,7 @@
   и привязывает GPO к домену (или к указанным OU).
 
   Запуск: на DC или ПК с RSAT (Управление групповой политикой), от Domain Admin.
+  То же самое делает кнопка в ADTool: Настройки → Брандмауэр на ПК.
   Повторный запуск безопасен: правило пересоздаётся, ссылка не дублируется.
 
   Примеры:
@@ -16,32 +17,42 @@ param(
     [Parameter(Mandatory = $true)][string]$SourceIP,   # IP сервера ADTool
     [string]$GpoName  = '',
     [string[]]$Target = @(),   # DN OU для привязки; пусто = корень домена
-    [switch]$NoLink            # только создать GPO, не привязывать
+    [switch]$NoLink,           # только создать GPO, не привязывать
+    [string]$Domain   = '',    # DNS-имя домена; пусто = домен этого компьютера
+    [string]$Server   = ''     # контроллер для всех операций; пусто = выбор Windows
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $GpoName) { $GpoName = "ADTool - Firewall allow from $SourceIP" }
 
-$domain = $env:USERDNSDOMAIN.ToLower()
-if (-not $domain) { throw 'Не удалось определить домен. Запустите под доменной учёткой.' }
-$domainDN = ($domain.Split('.') | ForEach-Object { "DC=$_" }) -join ','
+if (-not $Domain) { $Domain = $env:USERDNSDOMAIN }
+if (-not $Domain) { $Domain = (Get-WmiObject Win32_ComputerSystem).Domain }
+if (-not $Domain) { throw 'Не удалось определить домен. Укажите -Domain.' }
+$Domain   = $Domain.ToLower()
+$domainDN = ($Domain.Split('.') | ForEach-Object { "DC=$_" }) -join ','
 if (-not $Target) { $Target = @($domainDN) }
 
-Write-Host "Домен:   $domain"
-Write-Host "GPO:     $GpoName"
-Write-Host "Источник: $SourceIP"
+$srv = @{}
+if ($Server) { $srv['Server'] = $Server }
+
+Write-Output "Домен:    $Domain"
+Write-Output "GPO:      $GpoName"
+Write-Output "Источник: $SourceIP"
+if ($Server) { Write-Output "DC:       $Server" }
 
 # 1. GPO
-$gpo = Get-GPO -Name $GpoName -ErrorAction SilentlyContinue
+$gpo = Get-GPO -Name $GpoName -Domain $Domain @srv -ErrorAction SilentlyContinue
 if (-not $gpo) {
-    $gpo = New-GPO -Name $GpoName -Comment "Брандмауэр: разрешить всё входящее с сервера ADTool ($SourceIP). Нужно для опроса ПК (SMB, WMI, ping)."
-    Write-Host "Создана GPO: $($gpo.DisplayName)" -ForegroundColor Green
+    $gpo = New-GPO -Name $GpoName -Domain $Domain @srv -Comment "Брандмауэр: разрешить всё входящее с сервера ADTool ($SourceIP). Нужно для опроса ПК (SMB, WMI, ping)."
+    Write-Output "[+] Создана GPO: $($gpo.DisplayName)"
 } else {
-    Write-Host "GPO уже есть, обновляю правило" -ForegroundColor Yellow
+    Write-Output "[=] GPO уже есть, обновляю правило"
 }
 
 # 2. Правило брандмауэра внутри GPO
-$session = Open-NetGPO -PolicyStore "$domain\$GpoName"
+$ng = @{ PolicyStore = "$Domain\$GpoName" }
+if ($Server) { $ng['DomainController'] = $Server }
+$session = Open-NetGPO @ng
 Remove-NetFirewallRule -GPOSession $session -DisplayName 'ADTool*' -ErrorAction SilentlyContinue
 New-NetFirewallRule -GPOSession $session `
     -DisplayName "ADTool: всё с $SourceIP" `
@@ -49,21 +60,21 @@ New-NetFirewallRule -GPOSession $session `
     -Direction Inbound -Action Allow -Profile Any -Protocol Any `
     -RemoteAddress $SourceIP | Out-Null
 Save-NetGPO -GPOSession $session
-Write-Host "Правило записано: ADTool: всё с $SourceIP" -ForegroundColor Green
+Write-Output "[+] Правило записано: ADTool: всё с $SourceIP"
 
 # 3. Привязка
 if (-not $NoLink) {
     foreach ($t in $Target) {
-        $linked = (Get-GPInheritance -Target $t).GpoLinks | Where-Object { $_.GpoId -eq $gpo.Id }
+        $linked = (Get-GPInheritance -Target $t -Domain $Domain @srv).GpoLinks | Where-Object { $_.GpoId -eq $gpo.Id }
         if ($linked) {
-            Write-Host "Уже привязана: $t" -ForegroundColor Yellow
+            Write-Output "[=] Уже привязана: $t"
         } else {
-            New-GPLink -Guid $gpo.Id -Target $t -LinkEnabled Yes | Out-Null
-            Write-Host "Привязана к: $t" -ForegroundColor Green
+            New-GPLink -Guid $gpo.Id -Target $t -LinkEnabled Yes -Domain $Domain @srv | Out-Null
+            Write-Output "[+] Привязана к: $t"
         }
     }
 }
 
-Write-Host ''
-Write-Host 'Готово. На ПК применится за ~90 минут или сразу после: gpupdate /force' -ForegroundColor Cyan
-Write-Host "Проверка на ПК: Get-NetFirewallRule -PolicyStore RSOP -DisplayName 'ADTool*'" -ForegroundColor Cyan
+Write-Output ''
+Write-Output 'Готово. На ПК применится за ~90 минут или сразу после: gpupdate /force'
+Write-Output "Проверка на ПК: Get-NetFirewallRule -PolicyStore RSOP -DisplayName 'ADTool*'"

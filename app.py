@@ -1823,29 +1823,33 @@ def rep_replication(c, days):
     return sorted(rows, key=lambda r: (r['_cls'] != 'lock', r['DC'], r['Раздел'], r['Партнёр']))
 
 
-def run_repadmin(host, user, pwd, dom, args, wait=90):
-    """repadmin на DC через WMI (Win32_Process.Create), вывод забираем по SMB из ADMIN$\\Temp."""
+def run_remote(host, user, pwd, dom, command, wait=90, files=None, tag='run'):
+    """Выполнить команду на Windows-хосте через WMI (Win32_Process.Create).
+    files — {имя: байты}: заранее кладутся в Windows\\Temp по SMB (ADMIN$).
+    Вывод команды пишется в файл и забирается по SMB."""
     from impacket.dcerpc.v5.dcom import wmi
     from impacket.dcerpc.v5.dcomrt import DCOMConnection
     from impacket.dcerpc.v5.dtypes import NULL
     from impacket.smbconnection import SMBConnection
-    fname = f'adtool_sync_{secrets.token_hex(4)}.txt'
+    fname = f'adtool_{tag}_{secrets.token_hex(4)}.txt'
     path = f'C:\\Windows\\Temp\\{fname}'
-    cmd = f'cmd.exe /Q /C "repadmin {args} > {path} 2>&1 & echo ADTOOL_DONE>> {path}"'
-    dcom = DCOMConnection(host, username=user, password=pwd, domain=dom, oxidResolver=True)
-    try:
-        login = wmi.IWbemLevel1Login(dcom.CoCreateInstanceEx(wmi.CLSID_WbemLevel1Login, wmi.IID_IWbemLevel1Login))
-        svc = login.NTLMLogin('//./root/cimv2', NULL, NULL)
-        login.RemRelease()
-        proc, _ = svc.GetObject('Win32_Process')
-        proc.Create(cmd, 'C:\\', None)
-        svc.RemRelease()
-    finally:
-        dcom.disconnect()
     smb = SMBConnection(host, host, timeout=15)
     smb.login(user, pwd, dom)
-    out, deadline = b'', time.time() + wait
     try:
+        for name, data in (files or {}).items():
+            smb.putFile('ADMIN$', f'Temp\\{name}', io.BytesIO(data).read)
+        cmd = f'cmd.exe /Q /C "{command} > {path} 2>&1 & echo ADTOOL_DONE>> {path}"'
+        dcom = DCOMConnection(host, username=user, password=pwd, domain=dom, oxidResolver=True)
+        try:
+            login = wmi.IWbemLevel1Login(dcom.CoCreateInstanceEx(wmi.CLSID_WbemLevel1Login, wmi.IID_IWbemLevel1Login))
+            svc = login.NTLMLogin('//./root/cimv2', NULL, NULL)
+            login.RemRelease()
+            proc, _ = svc.GetObject('Win32_Process')
+            proc.Create(cmd, 'C:\\', None)
+            svc.RemRelease()
+        finally:
+            dcom.disconnect()
+        out, deadline = b'', time.time() + wait
         while time.time() < deadline:
             time.sleep(3)
             buf = io.BytesIO()
@@ -1856,17 +1860,26 @@ def run_repadmin(host, user, pwd, dom, args, wait=90):
             out = buf.getvalue()
             if b'ADTOOL_DONE' in out:
                 break
-        try:
-            smb.deleteFile('ADMIN$', f'Temp\\{fname}')
-        except Exception:
-            pass
+        for name in [fname] + list(files or {}):
+            try:
+                smb.deleteFile('ADMIN$', f'Temp\\{name}')
+            except Exception:
+                pass
     finally:
         try:
             smb.logoff()
         except Exception:
             pass
-    text = out.decode('cp866', 'replace').replace('ADTOOL_DONE', '').strip()
-    return text or f'нет вывода за {wait} с — repadmin ещё работает, проверьте отчёт позже'
+    try:
+        text = out.decode('utf-8')          # PowerShell с [Console]::OutputEncoding = UTF8
+    except UnicodeDecodeError:
+        text = out.decode('cp866', 'replace')  # консольные утилиты (repadmin) на русской Windows
+    text = text.lstrip('\ufeff').replace('ADTOOL_DONE', '').strip()
+    return text or f'нет вывода за {wait} с — команда ещё выполняется или не запустилась'
+
+
+def run_repadmin(host, user, pwd, dom, args, wait=90):
+    return run_remote(host, user, pwd, dom, f'repadmin {args}', wait, tag='sync')
 
 
 @api('/api/replication/sync', post=True)
@@ -1886,6 +1899,121 @@ def replication_sync():
 
 
 REPORTS = {k[4:]: v for k, v in globals().items() if k.startswith('rep_')}
+
+
+# ------------------------------------------------------------- настройки
+
+GPO_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'tools', 'ADTool-Firewall-GPO.ps1')
+GPO_PREFIX = 'ADTool - Firewall allow from '
+RE_IP = re.compile(r'^\d{1,3}(\.\d{1,3}){3}$')
+
+
+def pdc_host(conn):
+    owner = read(conn, BASE_DN, ['fSMORoleOwner']).s('fSMORoleOwner')   # CN=NTDS Settings,CN=DC1,...
+    server_dn = ','.join(split_dn(owner)[1:])
+    return read(conn, server_dn, ['dNSHostName']).s('dNSHostName') or rdn_val(split_dn(owner)[1])
+
+
+def ps_quote(v):
+    return "'" + str(v).replace("'", "''") + "'"
+
+
+@api('/api/settings/info')
+def settings_info():
+    try:
+        pdc = pdc_host(g.conn)
+    except Exception:
+        pdc = ''
+    return {'items': [
+        ['Домен', LDAP_DOMAIN], ['Базовый DN', BASE_DN], ['Контроллеры', ', '.join(LDAP_SERVERS)],
+        ['PDC-эмулятор', pdc], ['Подключение', f'{"LDAPS" if USE_SSL else "LDAP"}, порт {LDAP_PORT}'
+                                + (', сертификат проверяется' if TLS_VERIFY else ', сертификат не проверяется')],
+        ['Группа доступа', ALLOWED_GROUP or 'любой пользователь домена'], ['Сессия', f'{SESSION_TTL // 60} мин'],
+        ['Адрес сайта', f'https://{env("PUBLIC_HOST")}:{env("PORT") or "8443"}'],
+        ['OU «Уволить»', FIRED_OU], ['OU «Отключить»', DISABLED_OU],
+        ['Свои атрибуты', ', '.join(f'{a} → {l}' for a, l in EXTRA_ATTRS) or '—'],
+        ['«Только люди» требует', ', '.join(PEOPLE_REQUIRE) or '—'],
+        ['Часовой пояс', env('TZ') or 'UTC'],
+    ], 'public_host': env('PUBLIC_HOST'), 'domain_dn': BASE_DN}
+
+
+@api('/api/settings/gpo/status')
+def settings_gpo_status():
+    base = f'CN=Policies,CN=System,{BASE_DN}'
+    gpos = search(g.conn, f'(&(objectClass=groupPolicyContainer)(displayName={esc(GPO_PREFIX)}*))',
+                  ['displayName', 'cn', 'whenChanged', 'flags'], base=base)
+    out = []
+    for gp in gpos:
+        guid = gp.s('cn')
+        links = []
+        for a in search(g.conn, f'(gPLink=*{esc(guid)}*)', ['gPLink']):
+            for dn, opt in re.findall(r'\[LDAP://([^;\]]+);(\d+)\]', a.s('gPLink'), re.I):
+                if guid.lower() in dn.lower():
+                    links.append({'dn': a.dn, 'path': ou_full_path(a.dn) or LDAP_DOMAIN,
+                                  'enabled': not int(opt) & 1})
+        out.append({'name': gp.s('displayName'), 'guid': guid, 'changed': fmt(gp.gt('whenChanged')),
+                    'ip': gp.s('displayName')[len(GPO_PREFIX):], 'disabled': gp.i('flags') & 2 == 2, 'links': links})
+    return {'gpos': out}
+
+
+@api('/api/settings/gpo/script')
+def settings_gpo_script():
+    with open(GPO_SCRIPT, encoding='utf-8-sig') as f:
+        return {'text': f.read()}
+
+
+@api('/api/settings/gpo/apply', post=True)
+def settings_gpo_apply():
+    """Запустить ADTool-Firewall-GPO.ps1 на PDC под учёткой вошедшего (WMI + SMB)."""
+    b = body()
+    ip = (b.get('ip') or '').strip()
+    if not RE_IP.match(ip):
+        raise ValueError('Укажите IP сервера ADTool (например 10.0.0.24)')
+    targets = [t for t in (b.get('targets') or []) if isinstance(t, str) and t]
+    pdc = pdc_host(g.conn)
+    user, pwd, dom = ntlm_creds()
+    tag = secrets.token_hex(4)
+    main, wrap = f'adtool_gpo_{tag}.ps1', f'adtool_gpo_run_{tag}.ps1'
+    with open(GPO_SCRIPT, 'rb') as f:
+        main_bytes = f.read()
+    args = [f'-SourceIP {ps_quote(ip)}', f'-Domain {ps_quote(LDAP_DOMAIN)}', f'-Server {ps_quote(pdc)}']
+    if targets:
+        args.append('-Target @(' + ','.join(ps_quote(t) for t in targets) + ')')
+    if b.get('nolink'):
+        args.append('-NoLink')
+    wrapper = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n"
+               "$ErrorActionPreference = 'Stop'\r\n"
+               f"try {{ & 'C:\\Windows\\Temp\\{main}' {' '.join(args)} }}\r\n"
+               "catch { Write-Output ('ОШИБКА: ' + $_.Exception.Message) }\r\n")
+    out = run_remote(pdc, user, pwd, dom,
+                     f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\{wrap}',
+                     wait=120, files={main: main_bytes, wrap: b'\xef\xbb\xbf' + wrapper.encode('utf-8')}, tag='gpo')
+    ok = 'Готово.' in out and 'ОШИБКА' not in out
+    audit(f'GPO брандмауэра ({ip}) на {pdc}: ' + ('успешно' if ok else 'ошибка') +
+          (', OU: ' + '; '.join(ou_full_path(t) for t in targets) if targets else ', весь домен' if not b.get('nolink') else ', без привязки'))
+    return {'ok': ok, 'output': out, 'pdc': pdc}
+
+
+@api('/api/settings/porttest')
+def settings_porttest():
+    host = arg('host')
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.\-]{0,252}', host):
+        raise ValueError('Недопустимое имя')
+    if '.' not in host and not RE_IP.match(host):
+        host = f'{host}.{LDAP_DOMAIN}'
+    ips = resolve_ip(host)
+    if not ips:
+        return {'host': host, 'ip': '', 'checks': [['DNS', False, 'имя не найдено']]}
+    try:
+        p = subprocess.run(['ping', '-c', '2', '-W', '1', ips[0]], capture_output=True, timeout=6)
+        ping_ok = p.returncode == 0
+    except subprocess.SubprocessError:
+        ping_ok = False
+    checks = [['Ping', ping_ok, 'отвечает' if ping_ok else 'нет ответа']]
+    for port, what in ((135, 'RPC / WMI — MAC, модель, запуск команд'), (445, 'SMB — кто в системе'), (3389, 'RDP')):
+        ok = port_open(ips[0], port)
+        checks.append([f'{port}', ok, what])
+    return {'host': host, 'ip': ips[0], 'checks': checks}
 
 
 # --- «только люди»: что считаем не-человеком

@@ -2,7 +2,6 @@
 .env.*
 data/
 docs/
-tools/
 .git/
 __pycache__/
 *.md
