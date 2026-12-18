@@ -1301,11 +1301,19 @@ async function loadGpoStatus() {
       : '<span class="err">Ни к чему не привязана</span> — на ПК не действует') + '</div>').join('');
 }
 
+function setLamp(ok, text) {
+  const l = $('#domLamp');
+  l.className = 'lamp ' + (ok ? 'on' : 'off'); l.title = text;
+}
+
 const loadSettings = run(async () => {
-  const info = await api('/api/settings/info');
+  let info;
+  try { info = await api('/api/settings/info'); }
+  catch (e) { setLamp(false, 'Нет связи с доменом: ' + e.message); throw e; }
+  setLamp(true, 'Подключено, отвечает ' + info.dc);
   gpoDomainDn = info.domain_dn;
   const it = Object.fromEntries(info.items);
-  $('#domInfo').innerHTML = 'Подключено к <b>' + esc(it['Домен']) + '</b> · контроллеры: ' + esc(it['Контроллеры']) + '<br>Настройки из: ' + esc(it['Источник настроек домена']);
+  $('#domInfo').innerHTML = 'Подключено к <b>' + esc(it['Домен']) + '</b> · контроллеры: ' + esc(it['Контроллеры']) + '<br>Сейчас отвечает: ' + esc(info.dc) + '<br>Настройки из: ' + esc(it['Источник настроек домена']);
   $('#domSwitch').disabled = !(window.ME && window.ME.da);
   $('#domReset').disabled = !(window.ME && window.ME.da);
   const org = (window.ME && window.ME.title || '').replace(/^ADTool-?/, '');
@@ -1447,9 +1455,17 @@ async function showSetup(mode) {
         const j = await sfetch('/api/setup/apply', { domain: st.domain, servers, use_ssl: useSsl,
           login: $('#wzLogin').value.trim(), password: $('#wzPass').value, group: $('#wzGroup').value.trim(), org: $('#wzOrg').value.trim(),
           create_group: $('#wzMkGroup').checked, create_ous: $('#wzMkOu').checked });
-        if (j.notes && j.notes.length) toast('Сделано: ' + j.notes.join(', '));
-        if (j.relogin) { CSRF = ''; showLogin(); $('#lErr').textContent = ''; toast('Подключено к ' + st.domain + '. Войдите заново.'); }
-        else { setTitle(null); location.reload(); }
+        el.innerHTML = '<h1><i class="lamp on big"></i>Подключение успешно</h1>' +
+          '<p>Сайт подключён к домену <b>' + esc(st.domain) + '</b>.</p>' +
+          '<p class="muted">Контроллеры: ' + servers.map(esc).join(', ') + ' · ' + (useSsl ? 'LDAPS' : 'LDAP') + '</p>' +
+          (j.notes && j.notes.length ? '<p class="muted">Сделано: ' + j.notes.map(esc).join(', ') + '</p>' : '') +
+          (j.relogin ? '<p>Все пользователи вышли. Войдите заново уже в новый домен.</p>' : '') +
+          '<div class="btns"><button id="wzDone" class="primary">' + (j.relogin ? 'Ко входу' : 'Начать работу') + '</button></div>';
+        $('#wzDone').onclick = () => {
+          if (j.relogin) { CSRF = ''; showLogin(); $('#lErr').textContent = ''; }
+          else location.reload();
+        };
+        $('#wzDone').focus();
       } catch (e) { $('#wzErr').textContent = e.message; $('#wzGo').textContent = 'Подключиться'; }
     });
     $('#wzGo').onclick = go;

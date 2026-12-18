@@ -2226,7 +2226,7 @@ def settings_info():
         pdc = pdc_host(g.conn)
     except Exception:
         pdc = ''
-    return {'items': [
+    return {'dc': getattr(g.conn.server, 'host', ''), 'items': [
         ['Источник настроек домена', CONFIG_SOURCE], ['Домен', LDAP_DOMAIN], ['Базовый DN', BASE_DN], ['Контроллеры', ', '.join(LDAP_SERVERS)],
         ['PDC-эмулятор', pdc], ['Подключение', f'{"LDAPS" if USE_SSL else "LDAP"}, порт {LDAP_PORT}'
                                 + (', сертификат проверяется' if TLS_VERIFY else ', сертификат не проверяется')],
