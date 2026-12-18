@@ -1,0 +1,14 @@
+services:
+  adtool:
+    build: .
+    image: adtool-web
+    container_name: adtool
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+    # Сеть хоста: сайт слушает PORT прямо на сервере, а ARP-таблица сервера
+    # видна контейнеру (MAC компьютеров из той же подсети без доступа к ПК)
+    network_mode: host
+    volumes:
+      - ./data:/data

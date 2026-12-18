@@ -1,0 +1,14 @@
+# настройки и данные конкретной установки
+.env
+.env.bak*
+data/*
+!data/.gitkeep
+# python
+__pycache__/
+*.pyc
+.venv/
+# редакторы / ОС
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

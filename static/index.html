@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ADTool</title>
+<link rel="icon" href="/favicon">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<div id="login" class="login hidden">
+  <form id="loginForm" class="card">
+    <h1 id="lTitle">ADTool</h1>
+    <p class="muted">Вход доменной учётной записью</p>
+    <input id="lLogin" placeholder="логин" autocomplete="username">
+    <input id="lPass" type="password" placeholder="пароль" autocomplete="current-password">
+    <button class="primary" type="submit">Войти</button>
+    <div id="lErr" class="err"></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <b class="logo" id="hTitle">ADTool</b><span id="dom" class="muted"></span>
+    <nav id="tabs">
+      <button data-tab="users" class="active">Пользователи</button>
+      <button data-tab="computers">Компьютеры</button>
+      <button data-tab="groups">Группы</button>
+      <button data-tab="reports">Отчёты</button>
+      <button data-tab="log">Журнал</button>
+    </nav>
+    <span class="spacer"></span>
+    <span id="me" class="muted"></span>
+    <button id="logout" class="ghost">Выйти</button>
+  </header>
+
+  <main>
+    <section id="tab-users" class="tab">
+      <form class="bar" id="uSearch">
+        <input id="uQ" placeholder="Что угодно: ФИО, логин, телефон, почта, отдел… (пусто — все)">
+        <button class="primary">Найти</button>
+        <label class="chk inl" title="Скрыть MAC-учётки, системные, служебные ящики и учётки без имени/фамилии и без русских ФИО"><input type="checkbox" id="uPeople"> только люди <span class="muted" id="uHidden"></span></label>
+        <label class="chk inl" title="Скрыть отключённые учётки"><input type="checkbox" id="uActive"> только активные</label>
+        <span class="lockinfo" id="uLocked"></span>
+        <span class="spacer"></span>
+        <button type="button" data-export="uTable" data-name="users">CSV</button>
+      </form>
+      <div class="split">
+        <div class="tablewrap" id="uTable"></div>
+        <aside class="detail" id="uDetail"><p class="muted">Выберите пользователя</p></aside>
+      </div>
+    </section>
+
+    <section id="tab-computers" class="tab hidden">
+      <form class="bar" id="cSearch">
+        <input id="cQ" placeholder="Имя, описание, ОС, расположение… (пусто — все)">
+        <button class="primary">Найти</button>
+        <span class="spacer"></span>
+        <button type="button" data-export="cTable" data-name="computers">CSV</button>
+      </form>
+      <div class="split">
+        <div class="tablewrap" id="cTable"></div>
+        <aside class="detail" id="cDetail"><p class="muted">Выберите компьютер</p></aside>
+      </div>
+    </section>
+
+    <section id="tab-groups" class="tab hidden">
+      <form class="bar" id="gSearch">
+        <input id="gQ" placeholder="Имя или описание группы (пусто — все)">
+        <button class="primary">Найти</button>
+        <span class="spacer"></span>
+        <button type="button" data-export="gTable" data-name="groups">CSV</button>
+      </form>
+      <div class="split half">
+        <div class="tablewrap" id="gTable"></div>
+        <aside class="detail" id="gDetail">
+          <div class="gact" id="gAct"><p class="muted">Выберите группу</p></div>
+          <div class="tablewrap inner" id="gmTable"></div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="tab-reports" class="tab hidden">
+      <div class="bar">
+        <label>Период, дней <input id="rDays" type="number" min="1" max="3650" value="90" class="num"></label>
+        <span class="spacer"></span>
+        <label class="chk hidden" id="rPeopleL" title="Скрыть MAC-учётки, системные, служебные ящики и учётки без имени/фамилии"><input type="checkbox" id="rPeople"> только люди <span class="muted" id="rHidden"></span></label>
+        <b id="rTitle" class="muted"></b>
+        <button id="rUnlock" class="hidden">Разблокировать выбранного</button>
+        <button id="rSync" class="hidden primary">Запустить репликацию</button>
+        <button data-export="rTable" data-name="report">CSV</button>
+      </div>
+      <div class="split left">
+        <div class="replist" id="rList"></div>
+        <div class="tablewrap" id="rTable"><p class="muted pad">Выберите отчёт слева</p></div>
+      </div>
+    </section>
+
+    <section id="tab-log" class="tab hidden">
+      <div class="bar">
+        <b>Журнал действий</b><span class="spacer"></span>
+        <button id="logReload">Обновить</button>
+        <button data-export="logTable" data-name="audit">CSV</button>
+      </div>
+      <div class="tablewrap full" id="logTable"></div>
+    </section>
+  </main>
+</div>
+
+<div id="modal" class="modal hidden">
+  <div class="box">
+    <h3 id="mTitle"></h3>
+    <div id="mBody"></div>
+    <div class="actions" id="mActions"></div>
+  </div>
+</div>
+<div id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
