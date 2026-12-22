@@ -810,8 +810,9 @@ const USER_ACTIONS = {
       '<label class="chk"><input type="checkbox" id="rnCn" checked> Переименовать объект в AD (сейчас: ' + esc(n.cn) + ')</label>' +
       '<label class="chk"><input type="checkbox" id="rnSamOn"> Сменить логин (сейчас: ' + esc(n.sam) + ')</label>' +
       '<label id="rnSamL" class="hidden">Новый логин<input id="rnSam" value="' + esc(n.sam) + '"></label>' +
+      (n.mailbox && n.mail.includes('@') ? '<label class="chk hidden" id="rnMailL"><input type="checkbox" id="rnMail" checked> Сменить почту: <span id="rnMailV"></span></label>' : '') +
       '' +
-      '<p class="muted">Почту (адрес в Exchange) это окно не меняет.</p>';
+      '<p class="muted">Почта меняется только вместе с логином. Старый адрес остаётся дополнительным — письма на него дойдут.</p>';
     const p = modal('Изменить ФИО: ' + u.sam, html, [{ text: 'Отмена', value: null }, {
       text: 'Сохранить', primary: true,
       value: () => {
@@ -819,7 +820,8 @@ const USER_ACTIONS = {
         const extra = {}; n.extra.forEach((x, i) => { extra[x.attr] = $('#rnX' + i).value; });
         return { sn: $('#rnSn').value, givenName: $('#rnGn').value, middleName: $('#rnMn').value,
           displayName: $('#rnDisp').value, extra, rename_cn: $('#rnCn').checked,
-          sam: $('#rnSamOn').checked ? $('#rnSam').value.trim() : '' };
+          sam: $('#rnSamOn').checked ? $('#rnSam').value.trim() : '',
+          mail: $('#rnSamOn').checked && !!$('#rnMail') && $('#rnMail').checked };
       },
     }]);
     // меняешь фамилию — она сама подставляется в отображаемое имя и в «свои» поля, где стояла старая
@@ -832,7 +834,14 @@ const USER_ACTIONS = {
     let prevSn = n.sn, prevGn = n.givenName;
     $('#rnSn').oninput = () => { const v = $('#rnSn').value.trim(); swap(prevSn, v); prevSn = v; };
     $('#rnGn').oninput = () => { const v = $('#rnGn').value.trim(); swap(prevGn, v); prevGn = v; };
-    $('#rnSamOn').onchange = () => { $('#rnSamL').classList.toggle('hidden', !$('#rnSamOn').checked); if ($('#rnSamOn').checked) $('#rnSam').select(); };
+    const mailPrev = () => {
+      if (!$('#rnMailL')) return;
+      const nw = $('#rnSam').value.trim();
+      $('#rnMailL').classList.toggle('hidden', !$('#rnSamOn').checked || !nw || nw === n.sam);
+      $('#rnMailV').textContent = n.mail + ' → ' + nw + '@' + n.mail.split('@')[1];
+    };
+    $('#rnSam').oninput = mailPrev;
+    $('#rnSamOn').onchange = () => { $('#rnSamL').classList.toggle('hidden', !$('#rnSamOn').checked); if ($('#rnSamOn').checked) $('#rnSam').select(); mailPrev(); };
     $('#rnSn').select();
     const r = await p; if (!r) return;
     const j = await api('/api/user/rename', { dn: u.dn, ...r });

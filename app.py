@@ -1041,7 +1041,8 @@ def user():
             'parked': parked_kind(','.join(split_dn(a.dn)[1:]))}
 
 
-NAME_ATTRS = ['sn', 'givenName', 'middleName', 'displayName', 'cn', 'sAMAccountName', 'userPrincipalName']
+NAME_ATTRS = ['sn', 'givenName', 'middleName', 'displayName', 'cn', 'sAMAccountName', 'userPrincipalName',
+              'mail', 'mailNickname', 'proxyAddresses']
 RE_SAM = re.compile(r'^[A-Za-z0-9._-]{1,20}$')
 
 
@@ -1051,7 +1052,7 @@ def user_names():
     a = read(g.conn, arg('dn'), NAME_ATTRS + [x for x, _ in EXTRA_ATTRS])
     return {'sn': a.s('sn'), 'givenName': a.s('givenName'), 'middleName': a.s('middleName'),
             'displayName': a.s('displayName'), 'cn': a.s('cn'), 'sam': a.s('sAMAccountName'),
-            'upn': a.s('userPrincipalName'),
+            'upn': a.s('userPrincipalName'), 'mail': a.s('mail'), 'mailbox': bool(a.m('proxyAddresses')),
             'extra': [{'attr': x, 'label': lab, 'value': a.s(x)} for x, lab in EXTRA_ATTRS]}
 
 
@@ -1095,6 +1096,22 @@ def user_rename():
             new_upn = sam + '@' + upn.split('@', 1)[1]
             changes['userPrincipalName'] = [(MODIFY_REPLACE, [new_upn])]
             done.append(f'UPN: {upn} → {new_upn}')
+        # почта от логина: новый адрес — основной, старый остаётся дополнительным, чтобы письма доходили
+        proxies = a.m('proxyAddresses')
+        if b.get('mail') and proxies:
+            prim = next((x for x in proxies if x.startswith('SMTP:')), '')
+            old_mail = prim[5:] or a.s('mail')
+            if '@' not in old_mail:
+                raise ValueError('Не найден текущий почтовый адрес')
+            new_mail = sam + '@' + old_mail.split('@', 1)[1]
+            new_list = [('smtp:' + x[5:]) if x.startswith('SMTP:') else x
+                        for x in proxies if x.lower() != 'smtp:' + new_mail.lower()]
+            new_list.append('SMTP:' + new_mail)
+            changes['proxyAddresses'] = [(MODIFY_REPLACE, new_list)]
+            changes['mail'] = [(MODIFY_REPLACE, [new_mail])]
+            if a.s('mailNickname'):
+                changes['mailNickname'] = [(MODIFY_REPLACE, [sam])]
+            done.append(f'Почта: {old_mail} → {new_mail} (старый адрес оставлен дополнительным)')
 
     if changes:
         g.conn.modify(dn, changes)
