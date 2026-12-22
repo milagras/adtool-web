@@ -1041,6 +1041,75 @@ def user():
             'parked': parked_kind(','.join(split_dn(a.dn)[1:]))}
 
 
+NAME_ATTRS = ['sn', 'givenName', 'middleName', 'displayName', 'cn', 'sAMAccountName', 'userPrincipalName']
+RE_SAM = re.compile(r'^[A-Za-z0-9._-]{1,20}$')
+
+
+@api('/api/user/names')
+def user_names():
+    """Текущие ФИО и логин — для окна «Изменить ФИО»."""
+    a = read(g.conn, arg('dn'), NAME_ATTRS + [x for x, _ in EXTRA_ATTRS])
+    return {'sn': a.s('sn'), 'givenName': a.s('givenName'), 'middleName': a.s('middleName'),
+            'displayName': a.s('displayName'), 'cn': a.s('cn'), 'sam': a.s('sAMAccountName'),
+            'upn': a.s('userPrincipalName'),
+            'extra': [{'attr': x, 'label': lab, 'value': a.s(x)} for x, lab in EXTRA_ATTRS]}
+
+
+@api('/api/user/rename', post=True)
+def user_rename():
+    """Сменить фамилию/имя: sn, givenName, middleName, displayName, свои атрибуты, имя объекта (CN), по желанию логин."""
+    dn, b = need('dn'), body()
+    a = read(g.conn, dn, NAME_ATTRS + [x for x, _ in EXTRA_ATTRS])
+    clean = lambda v: re.sub(r'\s+', ' ', str(v or '')).strip()
+    changes, done = {}, []
+
+    def put(attr, val, label):
+        val = clean(val)
+        if val != a.s(attr):
+            changes[attr] = [(MODIFY_REPLACE, [val] if val else [])]
+            done.append(f'{label}: «{a.s(attr)}» → «{val}»')
+
+    put('sn', b.get('sn'), 'Фамилия')
+    put('givenName', b.get('givenName'), 'Имя')
+    put('middleName', b.get('middleName'), 'Отчество')
+    disp = clean(b.get('displayName'))
+    if not disp:
+        raise ValueError('Отображаемое имя не может быть пустым')
+    put('displayName', disp, 'Отображаемое имя')
+    allowed = {x for x, _ in EXTRA_ATTRS}
+    for attr, val in (b.get('extra') or {}).items():
+        if attr in allowed:
+            put(attr, val, dict(EXTRA_ATTRS)[attr])
+
+    sam = clean(b.get('sam'))
+    if sam and sam != a.s('sAMAccountName'):
+        if not RE_SAM.match(sam):
+            raise ValueError('Логин: латиница, цифры, точка, дефис, _; до 20 символов')
+        g.conn.search(BASE_DN, f'(sAMAccountName={esc(sam)})', attributes=['cn'])
+        if any(e.get('type') == 'searchResEntry' for e in g.conn.response):
+            raise ValueError(f'Логин {sam} уже занят')
+        changes['sAMAccountName'] = [(MODIFY_REPLACE, [sam])]
+        done.append(f'Логин: {a.s("sAMAccountName")} → {sam}')
+        upn = a.s('userPrincipalName')
+        if upn and '@' in upn:
+            new_upn = sam + '@' + upn.split('@', 1)[1]
+            changes['userPrincipalName'] = [(MODIFY_REPLACE, [new_upn])]
+            done.append(f'UPN: {upn} → {new_upn}')
+
+    if changes:
+        g.conn.modify(dn, changes)
+    new_dn = dn
+    if b.get('rename_cn', True) and disp != a.s('cn'):
+        rdn = 'CN=' + escape_rdn(disp)
+        g.conn.modify_dn(dn, rdn)
+        new_dn = rdn + ',' + ','.join(split_dn(dn)[1:])
+        done.append(f'Имя объекта: «{a.s("cn")}» → «{disp}»')
+    if not done:
+        raise ValueError('Ничего не изменилось')
+    audit(f'Изменение ФИО: {a.s("sAMAccountName")} — ' + '; '.join(done))
+    return {'ok': True, 'dn': new_dn, 'done': done}
+
+
 @api('/api/user/unlock', post=True)
 def user_unlock():
     dn = need('dn')

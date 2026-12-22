@@ -790,7 +790,7 @@ async function loadUser(dn) {
   const u = await api('/api/user?dn=' + encodeURIComponent(dn));
   const el = $('#uDetail');
   el.innerHTML = detailHtml(u.name, [
-    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'],
+    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'], ['rename', 'Изменить ФИО…'],
     ['expire', 'Срок действия'], ['lockinfo', 'Где блокируется'], ['addgroup', 'В группу…'], ['copygroups', 'Копировать группы…'], ['move', 'Переместить…'],
     ...(u.parked ? [['restore', 'Восстановить', 'primary']] : [
       ...(u.enabled ? [] : [['toggle', 'Включить']]),
@@ -800,6 +800,46 @@ async function loadUser(dn) {
 }
 
 const USER_ACTIONS = {
+  async rename(u) {
+    const n = await api('/api/user/names?dn=' + encodeURIComponent(u.dn));
+    const inp = (id, lab, v, ph) => '<label>' + esc(lab) + '<input id="' + id + '" value="' + esc(v) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '></label>';
+    const html =
+      '<div class="wzgrid">' + inp('rnSn', 'Фамилия', n.sn) + inp('rnGn', 'Имя', n.givenName) + inp('rnMn', 'Отчество', n.middleName) + '</div>' +
+      inp('rnDisp', 'Отображаемое имя', n.displayName) +
+      (n.extra.length ? '<div class="wzgrid">' + n.extra.map((x, i) => inp('rnX' + i, x.label, x.value)).join('') + '</div>' : '') +
+      '<label class="chk"><input type="checkbox" id="rnCn" checked> Переименовать объект в AD (сейчас: ' + esc(n.cn) + ')</label>' +
+      '<label class="chk"><input type="checkbox" id="rnSamOn"> Сменить логин (сейчас: ' + esc(n.sam) + ')</label>' +
+      '<label id="rnSamL" class="hidden">Новый логин<input id="rnSam" value="' + esc(n.sam) + '"></label>' +
+      '' +
+      '<p class="muted">Почту (адрес в Exchange) это окно не меняет.</p>';
+    const p = modal('Изменить ФИО: ' + u.sam, html, [{ text: 'Отмена', value: null }, {
+      text: 'Сохранить', primary: true,
+      value: () => {
+        if (!$('#rnDisp').value.trim()) { toast('Отображаемое имя не может быть пустым', true); return undefined; }
+        const extra = {}; n.extra.forEach((x, i) => { extra[x.attr] = $('#rnX' + i).value; });
+        return { sn: $('#rnSn').value, givenName: $('#rnGn').value, middleName: $('#rnMn').value,
+          displayName: $('#rnDisp').value, extra, rename_cn: $('#rnCn').checked,
+          sam: $('#rnSamOn').checked ? $('#rnSam').value.trim() : '' };
+      },
+    }]);
+    // меняешь фамилию — она сама подставляется в отображаемое имя и в «свои» поля, где стояла старая
+    const swap = (old, nw) => {
+      if (!old || old === nw) return;
+      const re = new RegExp('(^|\\s)' + old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?=\\s|$)');
+      $('#rnDisp').value = $('#rnDisp').value.replace(re, '$1' + nw);
+      n.extra.forEach((x, i) => { if ($('#rnX' + i).value.trim() === old) $('#rnX' + i).value = nw; });
+    };
+    let prevSn = n.sn, prevGn = n.givenName;
+    $('#rnSn').oninput = () => { const v = $('#rnSn').value.trim(); swap(prevSn, v); prevSn = v; };
+    $('#rnGn').oninput = () => { const v = $('#rnGn').value.trim(); swap(prevGn, v); prevGn = v; };
+    $('#rnSamOn').onchange = () => { $('#rnSamL').classList.toggle('hidden', !$('#rnSamOn').checked); if ($('#rnSamOn').checked) $('#rnSam').select(); };
+    $('#rnSn').select();
+    const r = await p; if (!r) return;
+    const j = await api('/api/user/rename', { dn: u.dn, ...r });
+    toast('Готово: ' + j.done.length + ' изм.');
+    if (r.sam) toast('Логин изменён: пользователь входит уже под ' + r.sam);
+    await refreshUser(j.dn);
+  },
   async unlock(u) {
     await api('/api/user/unlock', { dn: u.dn }); toast(u.sam + ' разблокирован'); await refreshUser(u.dn);
   },
