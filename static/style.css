@@ -297,4 +297,6 @@ table.kv tr.tmp th, table.kv tr.tmp td { background: #fff7e0; }
 table.kv tr.tmp th { box-shadow: inset 3px 0 0 #f0a500; }
 table.kv tr.tmp { cursor: pointer; }
 table.kv tr.tmp:hover th, table.kv tr.tmp:hover td { background: #fdeebf; }
-table.kv tr.tmp td { color: var(--accent, #1d4ed8); }
+table.kv.tmpbox { margin-top: 14px; }
+table.kv tr.tmp td { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+table.kv tr.tmp .ed { font-style: normal; font-weight: 700; color: #b07400; padding: 0 4px; letter-spacing: 1px; }
