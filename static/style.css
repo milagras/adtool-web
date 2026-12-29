@@ -288,3 +288,7 @@ ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 .wzok { text-align: center; } .wzok .btns { justify-content: center; margin-top: 16px; }
 .wzok h1 .lamp { margin-left: -22px; }
 #hLamp { margin: 0 0 0 8px; }
+.mbxl { max-height: 320px; overflow: auto; margin-bottom: 8px; border: 1px solid var(--line, #e5e7eb); border-radius: 8px; }
+.mbxr { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--line, #e5e7eb); }
+.mbxr:last-child { border-bottom: 0; }
+.mbxr button { padding: 3px 10px; font-size: 13px; }

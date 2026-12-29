@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import uuid
 import socket
 import ssl
 import struct
@@ -2434,6 +2435,156 @@ def settings_gpo_apply():
     audit(f'GPO брандмауэра ({ip}) на {pdc}: ' + ('успешно' if ok else 'ошибка') +
           (', OU: ' + '; '.join(ou_full_path(t) for t in targets) if targets else ', весь домен' if not b.get('nolink') else ', без привязки'))
     return {'ok': ok, 'output': out, 'pdc': pdc}
+
+
+# ---------------------------------------------------------------- Exchange: доступ к ящику
+
+SEND_AS = uuid.UUID('ab721a54-1e2f-11d0-9819-00aa0040529b').bytes_le
+SKIP_SIDS = {'S-1-5-10', 'S-1-5-18', 'S-1-1-0', 'S-1-5-11'}  # SELF, SYSTEM, Everyone, Authenticated Users
+EXCH = {'host': '', 'ts': 0}
+
+
+def parse_dacl(sd):
+    """Явные (не унаследованные) разрешающие ACE: [(sid, mask, object_type|None)]."""
+    out = []
+    if not sd or len(sd) < 20:
+        return out
+    off = struct.unpack_from('<I', sd, 16)[0]
+    if not off or off + 8 > len(sd):
+        return out
+    cnt = struct.unpack_from('<H', sd, off + 4)[0]
+    p = off + 8
+    for _ in range(cnt):
+        if p + 8 > len(sd):
+            break
+        typ, flags, size = struct.unpack_from('<BBH', sd, p)
+        if size < 8:
+            break
+        if not flags & 0x10 and typ in (0, 5):  # не унаследован; ALLOWED / ALLOWED_OBJECT
+            mask = struct.unpack_from('<I', sd, p + 4)[0]
+            q, otype = p + 8, None
+            if typ == 5:
+                of = struct.unpack_from('<I', sd, q)[0]
+                q += 4
+                if of & 1:
+                    otype, q = sd[q:q + 16], q + 16
+                if of & 2:
+                    q += 16
+            out.append((sid_str(sd[q:p + size]), mask, otype))
+        p += size
+    return out
+
+
+def exchange_host(conn):
+    """Почтовый сервер Exchange: EXCHANGE_SERVER из .env или первый найденный в конфигурации AD."""
+    if env('EXCHANGE_SERVER'):
+        return env('EXCHANGE_SERVER')
+    if EXCH['host'] and time.time() - EXCH['ts'] < 3600:
+        return EXCH['host']
+    cfg = read(conn, '', ['configurationNamingContext']).s('configurationNamingContext')
+    hosts = []
+    for e in search(conn, '(objectClass=msExchExchangeServer)', ['name', 'networkAddress', 'msExchCurrentServerRoles'],
+                    base='CN=Microsoft Exchange,CN=Services,' + cfg):
+        roles = e.i('msExchCurrentServerRoles')
+        if roles and not roles & 2:  # нет роли Mailbox
+            continue
+        h = next((x.split(':', 1)[1] for x in e.m('networkAddress') if x.lower().startswith('ncacn_ip_tcp:')), '')
+        if h:
+            hosts.append(h)
+    hosts.sort(key=str.lower)
+    for h in hosts:
+        if port_open(h, 445, 2):
+            EXCH.update(host=h, ts=time.time())
+            return h
+    raise ValueError('Сервер Exchange не найден в AD или недоступен (можно задать EXCHANGE_SERVER в .env)')
+
+
+def resolve_sids(conn, sids):
+    names = {}
+    sids = [x for x in sids if x]
+    for i in range(0, len(sids), 50):
+        flt = '(|' + ''.join(f'(objectSid={x})' for x in sids[i:i + 50]) + ')'
+        for e in search(conn, flt, ['objectSid', 'displayName', 'cn', 'sAMAccountName', 'objectClass']):
+            names[sid_str(e.b('objectSid'))] = {'dn': e.dn, 'name': e.s('displayName') or e.s('cn'),
+                                                'sam': e.s('sAMAccountName'),
+                                                'group': 'group' in [c.lower() for c in e.m('objectClass')]}
+    return names
+
+
+@api('/api/user/mbxperm')
+def user_mbxperm():
+    """Кто имеет полный доступ к ящику и право «Отправить как» (читается из AD)."""
+    from ldap3.protocol.microsoft import security_descriptor_control
+    dn = arg('dn')
+    a = read(g.conn, dn, ['proxyAddresses', 'msExchMailboxSecurityDescriptor', 'objectSid'])
+    if not a.m('proxyAddresses'):
+        return {'mailbox': False, 'rows': []}
+    self_sid = sid_str(a.b('objectSid'))
+    full = {sid for sid, mask, _ in parse_dacl(a.b('msExchMailboxSecurityDescriptor')) if mask & 1}
+    g.conn.search(dn, '(objectClass=*)', search_scope=BASE, attributes=['nTSecurityDescriptor'],
+                  controls=security_descriptor_control(sdflags=0x04))
+    sd = next((Entry(e).b('nTSecurityDescriptor') for e in g.conn.response if e.get('type') == 'searchResEntry'), b'')
+    sendas = {sid for sid, mask, ot in parse_dacl(sd) if ot == SEND_AS and mask & 0x100}
+    sids = (full | sendas) - SKIP_SIDS - {self_sid}
+    names = resolve_sids(g.conn, sids)
+    rows = [{'sid': x, 'dn': names.get(x, {}).get('dn', ''), 'name': names.get(x, {}).get('name', x),
+             'sam': names.get(x, {}).get('sam', ''), 'group': names.get(x, {}).get('group', False),
+             'full': x in full, 'sendas': x in sendas} for x in sids]
+    rows.sort(key=lambda r: r['name'].lower())
+    return {'mailbox': True, 'rows': rows}
+
+
+@api('/api/user/mbxperm/set', post=True)
+def user_mbxperm_set():
+    """Выдать или забрать права через Exchange Management Shell на почтовом сервере."""
+    b = body()
+    dn, who = need('dn'), need('user')
+    a = read(g.conn, dn, ['sAMAccountName', 'proxyAddresses'])
+    if not a.m('proxyAddresses'):
+        raise ValueError('У пользователя нет почтового ящика')
+    t = read(g.conn, who, ['sAMAccountName', 'displayName', 'cn'])
+    ops = []
+    m, u = ps_quote(dn), ps_quote(who)
+    if b.get('full') is True:
+        ops.append(f"Add-MailboxPermission -Identity {m} -User {u} -AccessRights FullAccess -InheritanceType All "
+                   f"-AutoMapping ${'true' if b.get('automap', True) else 'false'} | Out-Null")
+    elif b.get('full') is False:
+        ops.append(f"Remove-MailboxPermission -Identity {m} -User {u} -AccessRights FullAccess -InheritanceType All "
+                   "-Confirm:$false -ErrorAction SilentlyContinue")
+    if b.get('sendas') is True:
+        ops.append(f"Add-ADPermission -Identity {m} -User {u} -ExtendedRights 'Send As' | Out-Null")
+    elif b.get('sendas') is False:
+        ops.append(f"Remove-ADPermission -Identity {m} -User {u} -ExtendedRights 'Send As' -Confirm:$false "
+                   "-ErrorAction SilentlyContinue")
+    if not ops:
+        raise ValueError('Нечего менять')
+    host = exchange_host(g.conn)
+    user, pwd, dom = ntlm_creds()
+    tag = secrets.token_hex(4)
+    script = ("[Console]::OutputEncoding = [Text.Encoding]::UTF8\r\n$ErrorActionPreference = 'Stop'\r\ntry {\r\n"
+              "  Add-PSSnapin Microsoft.Exchange.Management.PowerShell.SnapIn\r\n"
+              "  Set-ADServerSettings -ViewEntireForest $true\r\n"
+              + ''.join(f'  {x}\r\n' for x in ops) +
+              "  Write-Output 'Готово.'\r\n} catch { Write-Output ('ОШИБКА: ' + $_.Exception.Message) }\r\n")
+    name = f'adtool_mbx_{tag}.ps1'
+    try:
+        out = run_remote(host, user, pwd, dom,
+                         f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\Windows\\Temp\\{name}',
+                         wait=150, files={name: b'\xef\xbb\xbf' + script.encode('utf-8')}, tag='mbx')
+    except Exception as e:  # SMB/WMI недоступны
+        raise ValueError(f'Не удалось выполнить на {host}: {e}')
+    ok = 'Готово.' in out and 'ОШИБКА' not in out
+    what = []
+    if b.get('full') is not None:
+        what.append(('выдан' if b['full'] else 'снят') + ' полный доступ')
+    if b.get('sendas') is not None:
+        what.append(('выдано' if b['sendas'] else 'снято') + ' «Отправить как»')
+    audit(f'Доступ к ящику {a.s("sAMAccountName")}: {t.s("sAMAccountName")} — {", ".join(what)} '
+          f'(на {host}: {"успешно" if ok else "ошибка"})')
+    if not ok:
+        msg = next((x for x in out.splitlines() if 'ОШИБКА' in x), '') or out.strip()[-400:] or 'нет ответа от сервера'
+        raise ValueError(f'{host}: {msg}')
+    return {'ok': True, 'host': host}
 
 
 @api('/api/settings/porttest')
