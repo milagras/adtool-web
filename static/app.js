@@ -790,7 +790,7 @@ async function loadUser(dn) {
   const u = await api('/api/user?dn=' + encodeURIComponent(dn));
   const el = $('#uDetail');
   el.innerHTML = detailHtml(u.name, [
-    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'], ['rename', 'Изменить ФИО…'], ['forward', 'Пересылка почты…'], ['mbxperm', 'Доступ к ящику…'],
+    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'], ['rename', 'Изменить ФИО…'], ['forward', 'Пересылка почты…'], ['mbxperm', 'Доступ к ящикам…'],
     ['expire', 'Срок действия'], ['lockinfo', 'Где блокируется'], ['addgroup', 'В группу…'], ['copygroups', 'Копировать группы…'], ['move', 'Переместить…'],
     ...(u.parked ? [['restore', 'Восстановить', 'primary']] : [
       ...(u.enabled ? [] : [['toggle', 'Включить']]),
@@ -801,47 +801,48 @@ async function loadUser(dn) {
 
 const USER_ACTIONS = {
   async mbxperm(u) {
+    // выбранный пользователь получает доступ к чужим ящикам
     const runEx = async (body, what) => {
       toast(what + ' — выполняю на сервере Exchange, до минуты…');
-      const j = await api('/api/user/mbxperm/set', { dn: u.dn, ...body });
+      const j = await api('/api/user/mbxperm/set', { user: u.dn, ...body });
       toast('Готово (' + j.host + ')');
     };
     for (;;) {
-      const j = await api('/api/user/mbxperm?dn=' + encodeURIComponent(u.dn));
-      if (!j.mailbox) return toast('У ' + u.name + ' нет почтового ящика', true);
+      toast('Ищу ящики, к которым у ' + u.sam + ' есть доступ…');
+      const j = await api('/api/user/mbxaccess?dn=' + encodeURIComponent(u.dn));
       let pick = null;
       const list = j.rows.length
         ? '<div class="mbxl">' + j.rows.map((r, i) => '<div class="mbxr"><span><b>' + esc(r.name) + '</b>' +
-            (r.sam ? ' <span class="muted">' + esc(r.sam) + '</span>' : '') + (r.group ? ' <span class="muted">· группа</span>' : '') +
+            (r.mail ? ' <span class="muted">' + esc(r.mail) + '</span>' : '') + (r.off ? ' <span class="muted">· общий/отключён</span>' : '') +
             '<br><span class="muted">' + [r.full ? 'полный доступ' : '', r.sendas ? 'отправить как' : ''].filter(Boolean).join(' · ') + '</span></span>' +
-            (r.dn ? '<button type="button" class="danger" data-rm="' + i + '">Убрать</button>' : '') + '</div>').join('') + '</div>'
-        : '<p class="muted">Кроме самого владельца доступа ни у кого нет.</p>';
-      const res = modal('Доступ к ящику: ' + u.name, list +
-        '<p class="muted">Права меняются через сервер Exchange — это занимает до минуты. В Outlook ящик появится сам примерно через час или после перезапуска Outlook.</p>',
-        [{ text: 'Закрыть', value: null }, { text: '_rm', value: () => pick }, { text: 'Добавить…', primary: true, value: 'add' }]);
-      const rmBtn = [...$('#mActions').children].find(b => b.textContent === '_rm');
+            '<button type="button" class="danger" data-rm="' + i + '">Убрать</button></div>').join('') + '</div>'
+        : '<p class="muted">Доступа к чужим ящикам нет.</p>';
+      const res = modal('Доступ ' + u.name + ' к чужим ящикам', list +
+        '<p class="muted">Права меняются через сервер Exchange — до минуты. В Outlook ящик появится сам примерно через час или после перезапуска Outlook. Доступ через группы здесь не показан.</p>',
+        [{ text: 'Закрыть', value: null }, { text: '_rm', value: () => pick }, { text: 'Дать доступ к ящику…', primary: true, value: 'add' }]);
+      const rmBtn = [...$('#mActions').children].find(x => x.textContent === '_rm');
       rmBtn.style.display = 'none';
-      $('#mBody').querySelectorAll('[data-rm]').forEach(b => { b.onclick = () => { pick = { rm: j.rows[+b.dataset.rm] }; rmBtn.click(); }; });
+      $('#mBody').querySelectorAll('[data-rm]').forEach(x => { x.onclick = () => { pick = { rm: j.rows[+x.dataset.rm] }; rmBtn.click(); }; });
       const v = await res;
       if (!v) return;
       if (v.rm) {
-        if (!await confirmBox('Забрать доступ', 'Забрать у ' + v.rm.name + ' доступ к ящику ' + u.name + '?')) continue;
-        await runEx({ user: v.rm.dn, full: v.rm.full ? false : null, sendas: v.rm.sendas ? false : null }, 'Забираю доступ');
+        if (!await confirmBox('Забрать доступ', 'Забрать у ' + u.name + ' доступ к ящику ' + v.rm.name + '?')) continue;
+        await runEx({ dn: v.rm.dn, full: v.rm.full ? false : null, sendas: v.rm.sendas ? false : null }, 'Забираю доступ');
         continue;
       }
-      const t = await userPicker('Кому дать доступ к ящику ' + u.name, u.dn);
+      const t = await userPicker('К чьему ящику дать доступ ' + u.name + '?', u.dn);
       if (!t) continue;
-      const o = await modal('Доступ к ящику', '<p><b>' + esc(t['Имя']) + '</b> → ящик ' + esc(u.name) + '</p>' +
+      const o = await modal('Доступ к ящику', '<p>' + esc(u.name) + ' → ящик <b>' + esc(t['Имя']) + '</b></p>' +
         '<label class="chk"><input type="checkbox" id="mpFull" checked> Полный доступ (читать и работать с письмами)</label>' +
         '<label class="chk"><input type="checkbox" id="mpMap" checked> Показать ящик в Outlook автоматически</label>' +
-        '<label class="chk"><input type="checkbox" id="mpSend"> Отправлять письма от имени ' + esc(u.name) + ' («Отправить как»)</label>',
+        '<label class="chk"><input type="checkbox" id="mpSend"> Отправлять письма от имени ' + esc(t['Имя']) + ' («Отправить как»)</label>',
         [{ text: 'Отмена', value: null }, { text: 'Выдать', primary: true, value: () => {
           const r = { full: $('#mpFull').checked || null, automap: $('#mpMap').checked, sendas: $('#mpSend').checked || null };
           if (!r.full && !r.sendas) { toast('Отметьте хотя бы одно право', true); return undefined; }
           return r;
         } }]);
       if (!o) continue;
-      await runEx({ user: t._dn, ...o }, 'Выдаю доступ');
+      await runEx({ dn: t._dn, ...o }, 'Выдаю доступ');
     }
   },
   async forward(u) {

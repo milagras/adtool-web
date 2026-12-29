@@ -2534,6 +2534,33 @@ def user_mbxperm():
     return {'mailbox': True, 'rows': rows}
 
 
+@api('/api/user/mbxaccess')
+def user_mbxaccess():
+    """К каким чужим ящикам у пользователя есть полный доступ и «Отправить как» (обход всех ящиков в AD)."""
+    from ldap3.protocol.microsoft import security_descriptor_control
+    dn = arg('dn')
+    me = sid_str(read(g.conn, dn, ['objectSid']).b('objectSid'))
+    rows = []
+    for e in g.conn.extend.standard.paged_search(
+            BASE_DN, '(&(objectClass=user)(msExchMailboxGuid=*))', search_scope=SUBTREE,
+            attributes=['displayName', 'cn', 'sAMAccountName', 'mail', 'msExchMailboxSecurityDescriptor',
+                        'nTSecurityDescriptor', 'userAccountControl'],
+            controls=security_descriptor_control(sdflags=0x04), paged_size=500, generator=True):
+        if e.get('type') != 'searchResEntry':
+            continue
+        a = Entry(e)
+        if a.dn.lower() == dn.lower():
+            continue
+        full = any(sid == me and mask & 1 for sid, mask, _ in parse_dacl(a.b('msExchMailboxSecurityDescriptor')))
+        sendas = any(sid == me and ot == SEND_AS and mask & 0x100 for sid, mask, ot in parse_dacl(a.b('nTSecurityDescriptor')))
+        if full or sendas:
+            rows.append({'dn': a.dn, 'name': a.s('displayName') or a.s('cn'), 'sam': a.s('sAMAccountName'),
+                         'mail': a.s('mail'), 'full': full, 'sendas': sendas,
+                         'off': bool(a.i('userAccountControl') & UAC_DISABLED)})
+    rows.sort(key=lambda r: r['name'].lower())
+    return {'rows': rows}
+
+
 @api('/api/user/mbxperm/set', post=True)
 def user_mbxperm_set():
     """Выдать или забрать права через Exchange Management Shell на почтовом сервере."""
