@@ -448,11 +448,12 @@ function showTab(name) {
 $('#tabs').onclick = e => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); };
 
 /* ---------- общая карточка объекта ---------- */
-const TMP_FIELDS = ['Пересылка почты', 'Доступ к ящикам']; // временные вещи — подсвечиваются в карточке
+// временные вещи — подсвечиваются в карточке, клик открывает окно настройки
+const TMP_FIELDS = { 'Пересылка почты': 'forward', 'Доступ к ящикам': 'mbxperm' };
 function detailHtml(title, buttons, fields, groups) {
   return '<h2>' + esc(title) + '</h2><div class="btns">' +
     buttons.map(([a, t, cls]) => '<button data-a="' + a + '"' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(t) + '</button>').join('') +
-    '</div><table class="kv">' + fields.map(([k, v]) => '<tr' + (TMP_FIELDS.includes(k) ? ' class="tmp"' : '') + '><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('') +
+    '</div><table class="kv">' + fields.map(([k, v]) => '<tr' + (TMP_FIELDS[k] ? ' class="tmp" data-a="' + TMP_FIELDS[k] + '" title="Изменить"' : '') + '><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('') +
     '</table>' + (groups ? '<h3>Группы (' + groups.length + ')</h3><ul class="groups">' +
     groups.map((g, i) => '<li><span>' + esc(g.name) + '</span><button class="x" data-g="' + i + '" title="Удалить из группы">×</button></li>').join('') +
     '</ul>' : '');

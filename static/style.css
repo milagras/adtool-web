@@ -295,3 +295,6 @@ ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 /* пересылка почты / доступ к чужим ящикам — временные вещи, подсвечиваются в карточке */
 table.kv tr.tmp th, table.kv tr.tmp td { background: #fff7e0; }
 table.kv tr.tmp th { box-shadow: inset 3px 0 0 #f0a500; }
+table.kv tr.tmp { cursor: pointer; }
+table.kv tr.tmp:hover th, table.kv tr.tmp:hover td { background: #fdeebf; }
+table.kv tr.tmp td { color: var(--accent, #1d4ed8); }
