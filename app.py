@@ -860,16 +860,29 @@ USER_LIST = ['sAMAccountName', 'cn', 'displayName', 'userAccountControl',
              'msDS-UserPasswordExpiryTimeComputed', 'department', 'title', 'mail',
              'userPrincipalName', 'description', 'telephoneNumber', 'mobile', 'manager',
              'whenCreated', 'pwdLastSet', 'accountExpires', 'company', 'physicalDeliveryOfficeName',
-             'employeeID', 'ipPhone'] + [a for a, _ in EXTRA_ATTRS]
-USER_DETAIL = USER_LIST + ['badPwdCount', 'badPasswordTime', 'memberOf', 'altRecipient', 'deliverAndRedirect']
+             'employeeID', 'ipPhone', 'altRecipient', 'objectSid'] + [a for a, _ in EXTRA_ATTRS]
+USER_DETAIL = USER_LIST + ['badPwdCount', 'badPasswordTime', 'memberOf', 'deliverAndRedirect']
 
 
-def user_row(a):
+def tmp_rights(a, deleg):
+    """Временные вещи: пересылка почты и доступ к чужим ящикам — для подсветки в списке."""
+    out = []
+    if a.s('altRecipient'):
+        out.append('пересылка → ' + cn_of(a.s('altRecipient')))
+    boxes = (deleg or {}).get(sid_str(a.b('objectSid')), [])
+    if boxes:
+        out.append('доступ к ящикам: ' + ', '.join(b['name'] for b in boxes))
+    return '; '.join(out)
+
+
+def user_row(a, deleg=None):
     st, cls = status(a)
-    return {'_dn': a.dn, '_cls': cls, 'Логин': a.s('sAMAccountName'),
+    tmp = tmp_rights(a, deleg)
+    return {'_dn': a.dn, '_cls': cls, '_tmp': bool(tmp), 'Логин': a.s('sAMAccountName'),
             'ФИО': a.s('displayName') or a.s('cn'), 'Статус': st,
             'Последний вход': fmt(a.ft('lastLogonTimestamp')), 'Пароль истекает': pwd_exp(a),
             'Отдел': a.s('department'), 'Должность': a.s('title'), 'Почта': a.s('mail'),
+            'Пересылка / доступ': tmp,
             **{lab: a.s(attr) for attr, lab in EXTRA_ATTRS},
             # ниже — скрытые по умолчанию, включаются кнопкой «Колонки»
             'Телефон': a.s('telephoneNumber'), 'Мобильный': a.s('mobile'), 'IP-телефон': a.s('ipPhone'),
@@ -995,10 +1008,12 @@ def users():
     q = request.args.get('q', '').strip()
     base = F_USER + (F_ENABLED if request.args.get('active') == '1' else '')
     if q in ('', '*'):
-        rows = [user_row(a) for a in search(g.conn, f'(&{base})', USER_LIST, limit=5000)]
+        deleg = delegations_safe(g.conn)
+        rows = [user_row(a, deleg) for a in search(g.conn, f'(&{base})', USER_LIST, limit=5000)]
     else:
         attrs = list(dict.fromkeys(USER_LIST + USER_SEARCH))
-        rows = [with_match(user_row(a), 'ФИО', matched_in(a, q, USER_SEARCH, PHONES))
+        deleg = delegations_safe(g.conn)
+        rows = [with_match(user_row(a, deleg), 'ФИО', matched_in(a, q, USER_SEARCH, PHONES))
                 for a in search(g.conn, f'(&{base}{any_filter(q, USER_SEARCH, PHONES)})', attrs, limit=2000)]
         if phone_digits(q):  # шаблон *1*2*3* шире нужного — оставляем, где цифры идут подряд
             rows = [r for r in rows if r['Найдено в']]
@@ -1026,6 +1041,8 @@ def user():
         ('Компания', a.s('company')), ('Офис', a.s('physicalDeliveryOfficeName')),
         ('Почта', a.s('mail')),
         *([('Пересылка почты', fwd_text(a))] if a.s('altRecipient') else []),
+        *([('Доступ к ящикам', boxes_text(delegations_safe(g.conn).get(sid_str(a.b('objectSid')), [])))]
+          if delegations_safe(g.conn).get(sid_str(a.b('objectSid'))) else []),
         ('Телефон', a.s('telephoneNumber')), ('Мобильный', a.s('mobile')),
         ('IP-телефон', a.s('ipPhone')),
         ('Руководитель', cn_of(a.s('manager'))), ('Создана', fmt(a.gt('whenCreated'))),
@@ -2534,31 +2551,54 @@ def user_mbxperm():
     return {'mailbox': True, 'rows': rows}
 
 
-@api('/api/user/mbxaccess')
-def user_mbxaccess():
-    """К каким чужим ящикам у пользователя есть полный доступ и «Отправить как» (обход всех ящиков в AD)."""
+DELEG = {'ts': 0, 'map': {}}
+
+
+def delegations(conn):
+    """Кэш на 5 минут: SID → [ящики, к которым у него полный доступ / «Отправить как»]."""
+    if time.time() - DELEG['ts'] < 300:
+        return DELEG['map']
     from ldap3.protocol.microsoft import security_descriptor_control
-    dn = arg('dn')
-    me = sid_str(read(g.conn, dn, ['objectSid']).b('objectSid'))
-    rows = []
-    for e in g.conn.extend.standard.paged_search(
+    m = {}
+    for e in conn.extend.standard.paged_search(
             BASE_DN, '(&(objectClass=user)(msExchMailboxGuid=*))', search_scope=SUBTREE,
-            attributes=['displayName', 'cn', 'sAMAccountName', 'mail', 'msExchMailboxSecurityDescriptor',
-                        'nTSecurityDescriptor', 'userAccountControl'],
+            attributes=['displayName', 'cn', 'sAMAccountName', 'mail', 'objectSid', 'userAccountControl',
+                        'msExchMailboxSecurityDescriptor', 'nTSecurityDescriptor'],
             controls=security_descriptor_control(sdflags=0x04), paged_size=500, generator=True):
         if e.get('type') != 'searchResEntry':
             continue
         a = Entry(e)
-        if a.dn.lower() == dn.lower():
-            continue
-        full = any(sid == me and mask & 1 for sid, mask, _ in parse_dacl(a.b('msExchMailboxSecurityDescriptor')))
-        sendas = any(sid == me and ot == SEND_AS and mask & 0x100 for sid, mask, ot in parse_dacl(a.b('nTSecurityDescriptor')))
-        if full or sendas:
-            rows.append({'dn': a.dn, 'name': a.s('displayName') or a.s('cn'), 'sam': a.s('sAMAccountName'),
-                         'mail': a.s('mail'), 'full': full, 'sendas': sendas,
-                         'off': bool(a.i('userAccountControl') & UAC_DISABLED)})
-    rows.sort(key=lambda r: r['name'].lower())
-    return {'rows': rows}
+        own = sid_str(a.b('objectSid'))
+        full = {sid for sid, mask, _ in parse_dacl(a.b('msExchMailboxSecurityDescriptor')) if mask & 1}
+        sendas = {sid for sid, mask, ot in parse_dacl(a.b('nTSecurityDescriptor')) if ot == SEND_AS and mask & 0x100}
+        box = {'dn': a.dn, 'name': a.s('displayName') or a.s('cn'), 'sam': a.s('sAMAccountName'), 'mail': a.s('mail'),
+               'off': bool(a.i('userAccountControl') & UAC_DISABLED)}
+        for sid in (full | sendas) - SKIP_SIDS - {own}:
+            m.setdefault(sid, []).append({**box, 'full': sid in full, 'sendas': sid in sendas})
+    for v in m.values():
+        v.sort(key=lambda b: b['name'].lower())
+    DELEG.update(ts=time.time(), map=m)
+    return m
+
+
+def delegations_safe(conn):
+    try:
+        return delegations(conn)
+    except LDAPException:
+        return {}
+
+
+def boxes_text(boxes):
+    return ', '.join(b['name'] + (' (полный доступ + отправить как)' if b['full'] and b['sendas']
+                                  else ' (отправить как)' if b['sendas'] else '') for b in boxes)
+
+
+@api('/api/user/mbxaccess')
+def user_mbxaccess():
+    """К каким чужим ящикам у пользователя есть полный доступ и «Отправить как»."""
+    DELEG['ts'] = 0  # окно доступа — всегда свежие данные
+    me = sid_str(read(g.conn, arg('dn'), ['objectSid']).b('objectSid'))
+    return {'rows': delegations(g.conn).get(me, [])}
 
 
 @api('/api/user/mbxperm/set', post=True)
@@ -2601,6 +2641,7 @@ def user_mbxperm_set():
     except Exception as e:  # SMB/WMI недоступны
         raise ValueError(f'Не удалось выполнить на {host}: {e}')
     ok = 'Готово.' in out and 'ОШИБКА' not in out
+    DELEG['ts'] = 0
     what = []
     if b.get('full') is not None:
         what.append(('выдан' if b['full'] else 'снят') + ' полный доступ')

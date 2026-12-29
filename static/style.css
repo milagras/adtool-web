@@ -292,3 +292,7 @@ ul.ports { list-style: none; padding: 0; margin: 6px 0 0; line-height: 1.9; }
 .mbxr { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 7px 10px; border-bottom: 1px solid var(--line, #e5e7eb); }
 .mbxr:last-child { border-bottom: 0; }
 .mbxr button { padding: 3px 10px; font-size: 13px; }
+/* пересылка почты / доступ к чужим ящикам — временные вещи, подсвечиваются */
+tbody tr.tmp td { background: #fff7e0; }
+tbody tr.tmp td:first-child, tbody tr.tmp td.cb { box-shadow: inset 3px 0 0 #f0a500; }
+tbody tr.tmp.sel td { background: #fdeebf; }
