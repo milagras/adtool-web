@@ -21,7 +21,7 @@ from concurrent.futures import TimeoutError as FutTimeout
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 
-from flask import Flask, g, jsonify, request, send_file, send_from_directory
+from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
 from ldap3 import (BASE, MODIFY_ADD, MODIFY_DELETE, MODIFY_REPLACE, NONE, SIMPLE,
                    SUBTREE, Connection, Server, Tls)
 from ldap3.core.exceptions import (LDAPBindError, LDAPException,
@@ -453,7 +453,16 @@ def arg(k):
 
 @app.get('/')
 def index():
-    return send_from_directory(app.static_folder, 'index.html')
+    """index.html с версией у css/js — после обновления браузер сразу берёт свежие файлы."""
+    st = app.static_folder
+    with open(os.path.join(st, 'index.html'), encoding='utf-8') as f:
+        html = f.read()
+    for name in ('style.css', 'app.js'):
+        v = int(os.path.getmtime(os.path.join(st, name)))
+        html = html.replace(f'/static/{name}"', f'/static/{name}?v={v}"')
+    resp = Response(html, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-cache'
+    return resp
 
 
 @app.get('/favicon')
