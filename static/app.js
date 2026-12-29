@@ -454,8 +454,9 @@ function detailHtml(title, buttons, fields, groups) {
   return '<h2>' + esc(title) + '</h2><div class="btns">' +
     buttons.map(([a, t, cls]) => '<button data-a="' + a + '"' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(t) + '</button>').join('') +
     '</div><table class="kv">' + fields.filter(([k]) => !TMP_FIELDS[k]).map(([k, v]) => '<tr><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('') +
-    '</table>' + (fields.some(([k]) => TMP_FIELDS[k]) ? '<table class="kv tmpbox">' + fields.filter(([k]) => TMP_FIELDS[k]).map(([k, v]) =>
-      '<tr class="tmp" data-a="' + TMP_FIELDS[k] + '" title="Изменить"><th>' + esc(k) + '</th><td><span>' + esc(v) + '</span><i class="ed">…</i></td></tr>').join('') + '</table>' : '') + (groups ? '<h3>Группы (' + groups.length + ')</h3><ul class="groups">' +
+    fields.filter(([k]) => TMP_FIELDS[k]).map(([k, v], i) =>
+      '<tr class="tmp' + (i ? '' : ' first') + '" data-a="' + TMP_FIELDS[k] + '" title="Изменить"><th>' + esc(k) + '</th><td><i class="ed">…</i>' + esc(v) + '</td></tr>').join('') +
+    '</table>' + (groups ? '<h3>Группы (' + groups.length + ')</h3><ul class="groups">' +
     groups.map((g, i) => '<li><span>' + esc(g.name) + '</span><button class="x" data-g="' + i + '" title="Удалить из группы">×</button></li>').join('') +
     '</ul>' : '');
 }
