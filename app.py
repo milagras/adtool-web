@@ -860,7 +860,7 @@ USER_LIST = ['sAMAccountName', 'cn', 'displayName', 'userAccountControl',
              'userPrincipalName', 'description', 'telephoneNumber', 'mobile', 'manager',
              'whenCreated', 'pwdLastSet', 'accountExpires', 'company', 'physicalDeliveryOfficeName',
              'employeeID', 'ipPhone'] + [a for a, _ in EXTRA_ATTRS]
-USER_DETAIL = USER_LIST + ['badPwdCount', 'badPasswordTime', 'memberOf']
+USER_DETAIL = USER_LIST + ['badPwdCount', 'badPasswordTime', 'memberOf', 'altRecipient', 'deliverAndRedirect']
 
 
 def user_row(a):
@@ -1023,7 +1023,9 @@ def user():
         *[(lab, a.s(attr)) for attr, lab in EXTRA_ATTRS],
         ('Описание', a.s('description')), ('Должность', a.s('title')), ('Отдел', a.s('department')),
         ('Компания', a.s('company')), ('Офис', a.s('physicalDeliveryOfficeName')),
-        ('Почта', a.s('mail')), ('Телефон', a.s('telephoneNumber')), ('Мобильный', a.s('mobile')),
+        ('Почта', a.s('mail')),
+        *([('Пересылка почты', fwd_text(a))] if a.s('altRecipient') else []),
+        ('Телефон', a.s('telephoneNumber')), ('Мобильный', a.s('mobile')),
         ('IP-телефон', a.s('ipPhone')),
         ('Руководитель', cn_of(a.s('manager'))), ('Создана', fmt(a.gt('whenCreated'))),
         ('Последний вход (±14 дн.)', fmt(a.ft('lastLogonTimestamp'))),
@@ -1125,6 +1127,52 @@ def user_rename():
         raise ValueError('Ничего не изменилось')
     audit(f'Изменение ФИО: {a.s("sAMAccountName")} — ' + '; '.join(done))
     return {'ok': True, 'dn': new_dn, 'done': done}
+
+
+def fwd_text(a):
+    t = a.s('altRecipient')
+    return (cn_of(t) + (' (копия остаётся в ящике)' if a.s('deliverAndRedirect').upper() == 'TRUE'
+                        else ' (в ящик не попадает)')) if t else ''
+
+
+@api('/api/user/forward')
+def user_forward_get():
+    """Пересылка почты (Exchange: altRecipient + deliverAndRedirect)."""
+    a = read(g.conn, arg('dn'), ['mail', 'proxyAddresses', 'altRecipient', 'deliverAndRedirect'])
+    t = a.s('altRecipient')
+    target = None
+    if t:
+        try:
+            ta = read(g.conn, t, ['displayName', 'cn', 'mail'])
+            target = {'dn': t, 'name': ta.s('displayName') or ta.s('cn'), 'mail': ta.s('mail')}
+        except ValueError:
+            target = {'dn': t, 'name': cn_of(t) + ' (объект удалён)', 'mail': ''}
+    return {'mailbox': bool(a.m('proxyAddresses')), 'mail': a.s('mail'), 'target': target,
+            'keep': a.s('deliverAndRedirect').upper() == 'TRUE'}
+
+
+@api('/api/user/forward', post=True)
+def user_forward_set():
+    dn, b = need('dn'), body()
+    a = read(g.conn, dn, ['sAMAccountName', 'proxyAddresses'])
+    if not a.m('proxyAddresses'):
+        raise ValueError('У пользователя нет почтового ящика')
+    target = (b.get('target') or '').strip()
+    if not target:
+        g.conn.modify(dn, {'altRecipient': [(MODIFY_REPLACE, [])], 'deliverAndRedirect': [(MODIFY_REPLACE, [])]})
+        audit(f'Пересылка почты выключена: {a.s("sAMAccountName")}')
+        return {'ok': True}
+    if target.lower() == dn.lower():
+        raise ValueError('Нельзя пересылать самому себе')
+    ta = read(g.conn, target, ['displayName', 'cn', 'mail', 'proxyAddresses'])
+    if not (ta.s('mail') or ta.m('proxyAddresses')):
+        raise ValueError(f'У {ta.s("displayName") or ta.s("cn")} нет почты — пересылать некуда')
+    keep = bool(b.get('keep', True))
+    g.conn.modify(dn, {'altRecipient': [(MODIFY_REPLACE, [target])],
+                       'deliverAndRedirect': [(MODIFY_REPLACE, ['TRUE' if keep else 'FALSE'])]})
+    audit(f'Пересылка почты: {a.s("sAMAccountName")} → {ta.s("mail") or cn_of(target)}'
+          f' (копия в ящике: {"да" if keep else "нет"})')
+    return {'ok': True}
 
 
 @api('/api/user/unlock', post=True)

@@ -790,7 +790,7 @@ async function loadUser(dn) {
   const u = await api('/api/user?dn=' + encodeURIComponent(dn));
   const el = $('#uDetail');
   el.innerHTML = detailHtml(u.name, [
-    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'], ['rename', 'Изменить ФИО…'],
+    ['unlock', 'Разблокировать'], ['setpwd', 'Сменить пароль'], ['rename', 'Изменить ФИО…'], ['forward', 'Пересылка почты…'],
     ['expire', 'Срок действия'], ['lockinfo', 'Где блокируется'], ['addgroup', 'В группу…'], ['copygroups', 'Копировать группы…'], ['move', 'Переместить…'],
     ...(u.parked ? [['restore', 'Восстановить', 'primary']] : [
       ...(u.enabled ? [] : [['toggle', 'Включить']]),
@@ -800,6 +800,33 @@ async function loadUser(dn) {
 }
 
 const USER_ACTIONS = {
+  async forward(u) {
+    const f = await api('/api/user/forward?dn=' + encodeURIComponent(u.dn));
+    if (!f.mailbox) return toast('У ' + u.name + ' нет почтового ящика', true);
+    const cur = f.target
+      ? '<p>Сейчас письма пересылаются на <b>' + esc(f.target.name) + '</b>' + (f.target.mail ? ' &lt;' + esc(f.target.mail) + '&gt;' : '') + '.</p>' +
+        '<p class="muted">' + (f.keep ? 'Копия остаётся в ящике ' + esc(u.name) + '.' : 'В ящик ' + esc(u.name) + ' письма не попадают.') + '</p>'
+      : '<p>Пересылка выключена. Письма на ' + esc(f.mail) + ' приходят только в ящик ' + esc(u.name) + '.</p>';
+    const act = await modal('Пересылка почты: ' + u.sam, cur, [{ text: 'Закрыть', value: null },
+      ...(f.target ? [{ text: 'Выключить', value: 'off' }] : []),
+      { text: f.target ? 'Изменить получателя…' : 'Включить пересылку…', primary: true, value: 'set' }]);
+    if (!act) return;
+    if (act === 'off') {
+      if (!await confirmBox('Выключить пересылку', 'Письма снова будут приходить только в ящик ' + u.name + '?')) return;
+      await api('/api/user/forward', { dn: u.dn, target: '' });
+      toast('Пересылка выключена'); return refreshUser(u.dn);
+    }
+    const t = await userPicker('Пересылать почту ' + u.name + ' на…', u.dn);
+    if (!t) return;
+    const keep = await modal('Пересылка почты', '<p>' + esc(u.name) + ' → <b>' + esc(t['Имя']) + '</b> (' + esc(t['Логин']) + ')</p>' +
+      '<label class="chk"><input type="checkbox" id="fwKeep" checked> Оставлять копию в ящике ' + esc(u.name) + '</label>' +
+      '<p class="muted">Без копии письма будут попадать только к ' + esc(t['Имя']) + '.</p>',
+      [{ text: 'Отмена', value: null }, { text: 'Включить', primary: true, value: () => ({ keep: $('#fwKeep').checked }) }]);
+    if (!keep) return;
+    await api('/api/user/forward', { dn: u.dn, target: t._dn, keep: keep.keep });
+    toast('Почта ' + u.sam + ' пересылается на ' + t['Логин']);
+    await refreshUser(u.dn);
+  },
   async rename(u) {
     const n = await api('/api/user/names?dn=' + encodeURIComponent(u.dn));
     const inp = (id, lab, v, ph) => '<label>' + esc(lab) + '<input id="' + id + '" value="' + esc(v) + '"' + (ph ? ' placeholder="' + esc(ph) + '"' : '') + '></label>';
