@@ -80,7 +80,7 @@ const DEFAULT_HIDDEN = {
   uTable: ['Телефон', 'Мобильный', 'IP-телефон', 'Описание', 'Компания', 'Офис', 'Табельный №', 'UPN', 'Руководитель', 'Создана', 'Пароль сменён', 'Учётка истекает', 'Путь'],
   cTable: ['Версия', 'DNS', 'Расположение', 'Ответственный', 'Создан', 'Пароль машины сменён'],
   gTable: ['Почта', 'Ответственный', 'Создана'],
-  'r:active_users': ['Телефон', 'Мобильный', 'IP-телефон', 'Описание', 'Компания', 'Офис', 'Табельный №', 'UPN', 'Руководитель', 'Создана', 'Пароль сменён', 'Учётка истекает', 'Пересылка / доступ'],
+  'r:active_users': ['Телефон', 'Мобильный', 'IP-телефон', 'Описание', 'Компания', 'Офис', 'Табельный №', 'UPN', 'Руководитель', 'Создана', 'Пароль сменён', 'Учётка истекает'],
 };
 
 const store = {
@@ -135,7 +135,7 @@ function drawTable(id) {
     '</tr></thead><tbody>' +
     rows.map((r, i) => {
       const on = multi && st.checked.has(r._dn);
-      return '<tr data-i="' + i + '" class="' + esc(r._cls || '') + (r._tmp ? ' tmp' : '') + (st.sel === r ? ' sel' : '') + (on ? ' chk' : '') + '">' +
+      return '<tr data-i="' + i + '" class="' + esc(r._cls || '') +  (st.sel === r ? ' sel' : '') + (on ? ' chk' : '') + '">' +
         (multi ? '<td class="cb"><input type="checkbox"' + (on ? ' checked' : '') + '></td>' : '') +
         cs.map((c, j) => '<td' + (j === 0 ? ' class="fz"' : '') + ' title="' + esc(r[c]) + '">' + esc(r[c]) + '</td>').join('') + '</tr>';
     }).join('') +
@@ -448,10 +448,11 @@ function showTab(name) {
 $('#tabs').onclick = e => { const b = e.target.closest('button[data-tab]'); if (b) showTab(b.dataset.tab); };
 
 /* ---------- общая карточка объекта ---------- */
+const TMP_FIELDS = ['Пересылка почты', 'Доступ к ящикам']; // временные вещи — подсвечиваются в карточке
 function detailHtml(title, buttons, fields, groups) {
   return '<h2>' + esc(title) + '</h2><div class="btns">' +
     buttons.map(([a, t, cls]) => '<button data-a="' + a + '"' + (cls ? ' class="' + cls + '"' : '') + '>' + esc(t) + '</button>').join('') +
-    '</div><table class="kv">' + fields.map(([k, v]) => '<tr><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('') +
+    '</div><table class="kv">' + fields.map(([k, v]) => '<tr' + (TMP_FIELDS.includes(k) ? ' class="tmp"' : '') + '><th>' + esc(k) + '</th><td>' + (esc(v) || '—') + '</td></tr>').join('') +
     '</table>' + (groups ? '<h3>Группы (' + groups.length + ')</h3><ul class="groups">' +
     groups.map((g, i) => '<li><span>' + esc(g.name) + '</span><button class="x" data-g="' + i + '" title="Удалить из группы">×</button></li>').join('') +
     '</ul>' : '');

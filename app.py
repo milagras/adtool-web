@@ -864,25 +864,12 @@ USER_LIST = ['sAMAccountName', 'cn', 'displayName', 'userAccountControl',
 USER_DETAIL = USER_LIST + ['badPwdCount', 'badPasswordTime', 'memberOf', 'deliverAndRedirect']
 
 
-def tmp_rights(a, deleg):
-    """Временные вещи: пересылка почты и доступ к чужим ящикам — для подсветки в списке."""
-    out = []
-    if a.s('altRecipient'):
-        out.append('пересылка → ' + cn_of(a.s('altRecipient')))
-    boxes = (deleg or {}).get(sid_str(a.b('objectSid')), [])
-    if boxes:
-        out.append('доступ к ящикам: ' + ', '.join(b['name'] for b in boxes))
-    return '; '.join(out)
-
-
-def user_row(a, deleg=None):
+def user_row(a):
     st, cls = status(a)
-    tmp = tmp_rights(a, deleg)
-    return {'_dn': a.dn, '_cls': cls, '_tmp': bool(tmp), 'Логин': a.s('sAMAccountName'),
+    return {'_dn': a.dn, '_cls': cls, 'Логин': a.s('sAMAccountName'),
             'ФИО': a.s('displayName') or a.s('cn'), 'Статус': st,
             'Последний вход': fmt(a.ft('lastLogonTimestamp')), 'Пароль истекает': pwd_exp(a),
             'Отдел': a.s('department'), 'Должность': a.s('title'), 'Почта': a.s('mail'),
-            'Пересылка / доступ': tmp,
             **{lab: a.s(attr) for attr, lab in EXTRA_ATTRS},
             # ниже — скрытые по умолчанию, включаются кнопкой «Колонки»
             'Телефон': a.s('telephoneNumber'), 'Мобильный': a.s('mobile'), 'IP-телефон': a.s('ipPhone'),
@@ -1008,12 +995,10 @@ def users():
     q = request.args.get('q', '').strip()
     base = F_USER + (F_ENABLED if request.args.get('active') == '1' else '')
     if q in ('', '*'):
-        deleg = delegations_safe(g.conn)
-        rows = [user_row(a, deleg) for a in search(g.conn, f'(&{base})', USER_LIST, limit=5000)]
+        rows = [user_row(a) for a in search(g.conn, f'(&{base})', USER_LIST, limit=5000)]
     else:
         attrs = list(dict.fromkeys(USER_LIST + USER_SEARCH))
-        deleg = delegations_safe(g.conn)
-        rows = [with_match(user_row(a, deleg), 'ФИО', matched_in(a, q, USER_SEARCH, PHONES))
+        rows = [with_match(user_row(a), 'ФИО', matched_in(a, q, USER_SEARCH, PHONES))
                 for a in search(g.conn, f'(&{base}{any_filter(q, USER_SEARCH, PHONES)})', attrs, limit=2000)]
         if phone_digits(q):  # шаблон *1*2*3* шире нужного — оставляем, где цифры идут подряд
             rows = [r for r in rows if r['Найдено в']]
@@ -2589,8 +2574,7 @@ def delegations_safe(conn):
 
 
 def boxes_text(boxes):
-    return ', '.join(b['name'] + (' (полный доступ + отправить как)' if b['full'] and b['sendas']
-                                  else ' (отправить как)' if b['sendas'] else '') for b in boxes)
+    return ', '.join(b['name'] for b in boxes)
 
 
 @api('/api/user/mbxaccess')
