@@ -1134,8 +1134,7 @@ def user_rename():
 
 def fwd_text(a):
     t = a.s('altRecipient')
-    return (cn_of(t) + (' (копия остаётся в ящике)' if a.s('deliverAndRedirect').upper() == 'TRUE'
-                        else ' (в ящик не попадает)')) if t else ''
+    return cn_of(t) if t else ''
 
 
 @api('/api/user/forward')
