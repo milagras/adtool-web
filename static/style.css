@@ -297,6 +297,4 @@ table.kv tr.tmp th, table.kv tr.tmp td { background: #fff7e0; }
 table.kv tr.tmp th { box-shadow: inset 3px 0 0 #f0a500; }
 table.kv tr.tmp { cursor: pointer; }
 table.kv tr.tmp:hover th, table.kv tr.tmp:hover td { background: #fdeebf; }
-table.kv tr.tmp.first td { box-shadow: inset 0 1px 0 #111; }
-table.kv tr.tmp.first th { box-shadow: inset 3px 0 0 #f0a500, inset 0 1px 0 #111; }
 table.kv tr.tmp .ed { float: right; font-style: normal; font-weight: 700; color: #111; padding: 0 4px; letter-spacing: 1px; }
